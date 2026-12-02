@@ -55,6 +55,14 @@ function PackCard({
           onRun={() => downloadText(filename, content)}
         />
       </div>
+      <details className="mt-3">
+        <summary className="cursor-pointer text-[11px] text-slate-400 hover:text-slate-200">
+          展开完整 Markdown 原文
+        </summary>
+        <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap rounded-lg border border-white/10 bg-black/40 p-3 font-mono text-[11px] leading-relaxed text-slate-300">
+          {content}
+        </pre>
+      </details>
     </div>
   );
 }

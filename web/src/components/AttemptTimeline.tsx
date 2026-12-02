@@ -12,7 +12,11 @@ function attemptTone(status: string): "ok" | "danger" | "warn" {
 }
 
 function GateRow({ gate }: { gate: GateResult }) {
-  const detail = gate.timed_out ? "timeout" : String(gate.exit_code);
+  const detail = gate.timed_out
+    ? "timeout"
+    : gate.exit_code === null
+      ? "n/a"
+      : String(gate.exit_code);
   const output = gate.stderr_excerpt || gate.stdout_excerpt;
 
   return (

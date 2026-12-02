@@ -1,6 +1,6 @@
 export interface GateResult {
   command: string;
-  exit_code: number;
+  exit_code: number | null;
   timed_out: boolean;
   duration_seconds: number;
   stdout_excerpt: string;

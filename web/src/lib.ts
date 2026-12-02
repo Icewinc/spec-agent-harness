@@ -27,6 +27,10 @@ function asNumber(value: unknown, fallback = 0): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
+function asNullableNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
 function asStringArray(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((item): item is string => typeof item === "string")
@@ -44,7 +48,7 @@ function parseGate(raw: unknown): GateResult | null {
   const data = raw as Record<string, unknown>;
   return {
     command: asString(data.command),
-    exit_code: asNumber(data.exit_code),
+    exit_code: asNullableNumber(data.exit_code),
     timed_out: asBoolean(data.timed_out),
     duration_seconds: asNumber(data.duration_seconds),
     stdout_excerpt: asString(data.stdout_excerpt),
@@ -220,8 +224,8 @@ export function extractDiff(markdown: string | null): string | null {
   if (!section) {
     return null;
   }
-  const match = section.match(/```(?:diff)?\n([\s\S]*?)\n```/);
-  return match ? match[1] : null;
+  const match = section.match(/(`{3,})(?:diff)?\n([\s\S]*?)\n\1/);
+  return match ? match[2] : null;
 }
 
 export function stateBadgeTone(state: string): "ok" | "warn" | "danger" | "info" {
