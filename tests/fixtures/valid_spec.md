@@ -2,7 +2,7 @@
 task_id: "TASK-VALID"
 title: "Valid fixture task"
 tier: 2
-base_commit: "HEAD"
+base_commit: "0000000000000000000000000000000000000000"  # tests replace with the temp repo baseline SHA
 allowed_files:
   - "src/allowed.py"
 forbidden_actions:

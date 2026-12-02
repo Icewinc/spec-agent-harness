@@ -155,6 +155,10 @@ def check_scope(repo_root: Path, spec: TaskSpec) -> ScopeResult:
         ScopeViolation: If any changed path is outside the whitelist.
         ScopeGuardError: If Git facts cannot be established.
     """
+    if _SHA_RE.fullmatch(spec.base_commit) is None:
+        raise ScopeGuardError(
+            f"base_commit must be a full 40-character SHA, got {spec.base_commit!r}"
+        )
     base_sha = resolve_base_commit(repo_root, spec.base_commit)
     changed = _collect_changed_files(repo_root, base_sha)
     allowed = frozenset(spec.allowed_files)

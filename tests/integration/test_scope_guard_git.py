@@ -171,6 +171,16 @@ def test_clean_worktree_rejects_untracked_file(tmp_path: Path) -> None:
         ensure_clean_worktree(repo)
 
 
+def test_check_scope_rejects_dynamic_or_short_base_ref(tmp_path: Path) -> None:
+    repo, base = _init_repo(tmp_path)
+
+    with pytest.raises(ScopeGuardError, match="40-character SHA"):
+        check_scope(repo, _spec("HEAD"))
+
+    with pytest.raises(ScopeGuardError, match="40-character SHA"):
+        check_scope(repo, _spec(base[:8]))
+
+
 def test_resolve_base_commit_returns_full_sha(tmp_path: Path) -> None:
     repo, base = _init_repo(tmp_path)
 

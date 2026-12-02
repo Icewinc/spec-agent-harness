@@ -80,6 +80,16 @@ def test_empty_allowed_files_is_rejected() -> None:
         parse_task_spec(make_spec(allowed_files=[]))
 
 
+def test_empty_gate_commands_is_rejected() -> None:
+    with pytest.raises(SpecParseError, match="gate_commands"):
+        parse_task_spec(make_spec(gate_commands=[]))
+
+
+def test_blank_gate_command_is_rejected() -> None:
+    with pytest.raises(SpecParseError, match="gate_commands"):
+        parse_task_spec(make_spec(gate_commands=["   "]))
+
+
 def test_malformed_yaml_is_rejected() -> None:
     raw = "---\ntask_id: [unclosed\n---\n"
 

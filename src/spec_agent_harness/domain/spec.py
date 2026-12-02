@@ -54,7 +54,7 @@ class TaskSpec(BaseModel):
     base_commit: str = Field(min_length=1)
     allowed_files: list[str] = Field(min_length=1)
     forbidden_actions: list[str] = Field(default_factory=list)
-    gate_commands: list[str]
+    gate_commands: list[str] = Field(min_length=1)
     max_mechanical_retries: int = Field(default=2, ge=0)
     gate_timeout_seconds: int = Field(default=300, gt=0)
 
@@ -77,6 +77,17 @@ class TaskSpec(BaseModel):
                 normalized.append(path)
                 seen.add(path)
         return normalized
+
+    @field_validator("gate_commands")
+    @classmethod
+    def _validate_gate_commands(cls, commands: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for command in commands:
+            stripped = command.strip()
+            if not stripped:
+                raise ValueError("gate commands must not be blank")
+            cleaned.append(stripped)
+        return cleaned
 
 
 def _extract_frontmatter(raw_markdown: str) -> str:

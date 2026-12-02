@@ -37,15 +37,24 @@ def _fixture(name: str) -> Path:
     return Path(__file__).resolve().parents[1] / "fixtures" / name
 
 
+def _materialize_spec(repo: Path, tmp_path: Path, name: str) -> Path:
+    base_sha = _git(repo, "rev-parse", "HEAD").strip()
+    raw = _fixture(name).read_text(encoding="utf-8")
+    path = tmp_path / name
+    path.write_text(raw.replace("0" * 40, base_sha), encoding="utf-8")
+    return path
+
+
 def test_check_passes_for_valid_spec(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repo = _init_repo(tmp_path)
     (repo / "src" / "allowed.py").write_text("VALUE = 2\n", encoding="utf-8")
+    spec_path = _materialize_spec(repo, tmp_path, "valid_spec.md")
     monkeypatch.chdir(repo)
 
-    result = CliRunner().invoke(app, ["check", str(_fixture("valid_spec.md"))])
+    result = CliRunner().invoke(app, ["check", str(spec_path)])
 
     assert result.exit_code == 0, result.output
     assert "SCOPE PASS" in result.output
@@ -59,11 +68,12 @@ def test_check_fails_on_scope_violation(
 ) -> None:
     repo = _init_repo(tmp_path)
     (repo / "src" / "outside.py").write_text("OUTSIDE = 2\n", encoding="utf-8")
+    spec_path = _materialize_spec(repo, tmp_path, "invalid_scope_spec.md")
     monkeypatch.chdir(repo)
 
     result = CliRunner().invoke(
         app,
-        ["check", str(_fixture("invalid_scope_spec.md"))],
+        ["check", str(spec_path)],
     )
 
     assert result.exit_code == 1, result.output
@@ -77,9 +87,10 @@ def test_check_fails_when_gate_command_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repo = _init_repo(tmp_path)
+    spec_path = _materialize_spec(repo, tmp_path, "valid_spec.md")
     monkeypatch.chdir(repo)
 
-    result = CliRunner().invoke(app, ["check", str(_fixture("valid_spec.md"))])
+    result = CliRunner().invoke(app, ["check", str(spec_path)])
 
     assert result.exit_code == 1, result.output
     assert "SCOPE PASS (0 changed files)" in result.output

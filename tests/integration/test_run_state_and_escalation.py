@@ -39,6 +39,14 @@ def _fixture(name: str) -> Path:
     return Path(__file__).resolve().parents[1] / "fixtures" / name
 
 
+def _materialize_spec(repo: Path, tmp_path: Path, name: str) -> Path:
+    base_sha = _git(repo, "rev-parse", "HEAD").strip()
+    raw = _fixture(name).read_text(encoding="utf-8")
+    path = tmp_path / name
+    path.write_text(raw.replace("0" * 40, base_sha), encoding="utf-8")
+    return path
+
+
 def _read_json(path: Path) -> dict[str, object]:
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -49,11 +57,12 @@ def test_scope_violation_fuses_and_writes_packet(
 ) -> None:
     repo = _init_repo(tmp_path)
     (repo / "src" / "outside.py").write_text("OUTSIDE = 2\n", encoding="utf-8")
+    spec_path = _materialize_spec(repo, tmp_path, "invalid_scope_spec.md")
     monkeypatch.chdir(repo)
 
     result = CliRunner().invoke(
         app,
-        ["check", str(_fixture("invalid_scope_spec.md"))],
+        ["check", str(spec_path)],
     )
 
     assert result.exit_code == 1, result.output
@@ -77,13 +86,14 @@ def test_repeated_gate_failure_fuses_after_two_attempts(
 ) -> None:
     repo = _init_repo(tmp_path)
     (repo / "src" / "allowed.py").write_text("VALUE = 99\n", encoding="utf-8")
+    base_sha = _git(repo, "rev-parse", "HEAD").strip()
     spec_path = tmp_path / "streak_spec.md"
     spec_path.write_text(
         "---\n"
         'task_id: "TASK-STREAK"\n'
         'title: "Repeated gate failure"\n'
         "tier: 2\n"
-        'base_commit: "HEAD"\n'
+        f'base_commit: "{base_sha}"\n'
         "allowed_files:\n"
         '  - "src/allowed.py"\n'
         "gate_commands:\n"
