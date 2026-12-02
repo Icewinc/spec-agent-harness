@@ -27,6 +27,13 @@ from spec_agent_harness.review.escalation import (
     save_run_state,
     write_escalation_packet,
 )
+from spec_agent_harness.scout.context_pack import (
+    ContextPackError,
+    build_context_pack,
+)
+
+DEFAULT_CONTEXT_PACK_OUTPUT = Path("context_pack.md")
+DEFAULT_CONTEXT_PACK_MAX_CHARS = 12_000
 
 app = typer.Typer(no_args_is_help=True)
 
@@ -223,3 +230,47 @@ def check(
     if report.scope_error is not None:
         raise typer.Exit(code=2)
     raise typer.Exit(code=0 if report.passed else 1)
+
+
+@app.command()
+def scout(
+    paths: Annotated[
+        list[Path],
+        typer.Argument(
+            exists=True,
+            readable=True,
+            help="Files or directories to include in the context pack.",
+        ),
+    ],
+    output: Annotated[
+        Path,
+        typer.Option(
+            "--output",
+            "-o",
+            help="Output Markdown file path.",
+        ),
+    ] = DEFAULT_CONTEXT_PACK_OUTPUT,
+    max_chars: Annotated[
+        int,
+        typer.Option(
+            "--max-chars",
+            help="Maximum character count for the generated context pack.",
+        ),
+    ] = DEFAULT_CONTEXT_PACK_MAX_CHARS,
+) -> None:
+    """Build an AST-level Markdown context pack for the given paths."""
+    repo_root = Path.cwd()
+    try:
+        pack = build_context_pack(paths, repo_root=repo_root, max_chars=max_chars)
+    except ContextPackError as exc:
+        typer.echo(f"CONTEXT PACK ERROR: {exc}")
+        raise typer.Exit(code=2) from exc
+
+    try:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(pack, encoding="utf-8")
+    except OSError as exc:
+        typer.echo(f"CONTEXT PACK ERROR: cannot write {output}: {exc}")
+        raise typer.Exit(code=2) from exc
+
+    typer.echo(f"CONTEXT PACK: {output} ({len(pack)} chars)")
