@@ -27,6 +27,7 @@ _ESCALATION_PACKET_FILE = "escalation_packet.md"
 _LOCAL_PATH_PATTERNS = (
     re.compile(r"/Users/"),
     re.compile(r"/home/"),
+    re.compile(r"/private/var/folders/"),
     re.compile(r"[A-Za-z]:[\\/]Users[\\/]"),
 )
 
@@ -135,6 +136,21 @@ def _export_run(
     }
 
 
+def _infer_repo_root(runs_root: Path) -> Path:
+    """Infer the repo root only for the canonical ``<repo>/.harness/runs`` layout.
+
+    A custom ``--runs-dir`` may be arbitrarily shallow (e.g. ``/tmp/runs``), so
+    blindly walking up two levels can land on ``/`` and turn path sanitizing into
+    a whole-document corruption. Fall back to the current working directory.
+    """
+    resolved = runs_root.resolve()
+    if resolved.name == "runs" and resolved.parent.name == ".harness":
+        candidate = resolved.parent.parent
+        if candidate != candidate.parent:
+            return candidate
+    return Path.cwd()
+
+
 def _assert_no_local_paths(serialized: str) -> None:
     for pattern in _LOCAL_PATH_PATTERNS:
         if pattern.search(serialized):
@@ -151,7 +167,7 @@ def build_runs_bundle(
 ) -> dict[str, object]:
     """Collect every run under ``runs_root`` into a Schema v1.0 bundle."""
     default_domain_tag = default_domain_tag.strip() or DEFAULT_DOMAIN_TAG
-    repo_root = runs_root.resolve().parent.parent
+    repo_root = _infer_repo_root(runs_root)
 
     runs: list[dict[str, object]] = []
     for run_dir in _iter_run_dirs(runs_root):

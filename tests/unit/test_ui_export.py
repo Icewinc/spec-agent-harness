@@ -7,10 +7,12 @@ from spec_agent_harness.domain.state_machine import TaskStateMachine
 from spec_agent_harness.review.escalation import (
     AttemptRecord,
     RunState,
+    sanitize_text,
     save_run_state,
 )
 from spec_agent_harness.review.ui_export import (
     ExportError,
+    _infer_repo_root,
     build_runs_bundle,
     write_runs_bundle,
 )
@@ -191,6 +193,46 @@ def test_build_bundle_returns_empty_for_missing_runs_dir(tmp_path: Path) -> None
     bundle = build_runs_bundle(tmp_path / "missing")
 
     assert bundle["runs"] == []
+
+
+def test_infer_repo_root_for_canonical_layout(tmp_path: Path) -> None:
+    runs_root = tmp_path / ".harness" / "runs"
+    runs_root.mkdir(parents=True)
+
+    assert _infer_repo_root(runs_root) == tmp_path.resolve()
+
+
+def test_infer_repo_root_falls_back_to_cwd_for_custom_layout(
+    tmp_path: Path,
+) -> None:
+    runs_root = tmp_path / "plain" / "runs"
+    runs_root.mkdir(parents=True)
+
+    assert _infer_repo_root(runs_root) == Path.cwd()
+
+
+def test_infer_repo_root_never_returns_filesystem_root() -> None:
+    assert _infer_repo_root(Path("/.harness/runs")) == Path.cwd()
+
+
+def test_sanitize_text_ignores_filesystem_root() -> None:
+    assert sanitize_text("/a/b", Path("/")) == "/a/b"
+
+
+def test_build_bundle_rejects_private_var_folders(tmp_path: Path) -> None:
+    runs_root = tmp_path / "repo" / ".harness" / "runs"
+    _make_run(
+        runs_root,
+        "TASK-PRIVATE",
+        spec_raw=_spec_markdown(
+            "TASK-PRIVATE",
+            "Leak /private/var/folders/evil/secret",
+            ["a.py"],
+        ),
+    )
+
+    with pytest.raises(ExportError, match="local path"):
+        build_runs_bundle(runs_root)
 
 
 def test_build_bundle_rejects_corrupt_state(tmp_path: Path) -> None:

@@ -40,7 +40,7 @@ def _path_replacements(repo_root: Path) -> tuple[tuple[str, str], ...]:
         candidates.append((temp_dir + repo_resolved[len(physical_temp) :], "<REPO>"))
     unique: dict[str, str] = {}
     for prefix, replacement in candidates:
-        if prefix:
+        if prefix and prefix not in {"/", "\\"}:
             unique.setdefault(prefix, replacement)
     return tuple(sorted(unique.items(), key=lambda item: len(item[0]), reverse=True))
 
