@@ -27,6 +27,11 @@ from spec_agent_harness.review.escalation import (
     save_run_state,
     write_escalation_packet,
 )
+from spec_agent_harness.review.sandwich_pack import (
+    ReviewPackError,
+    is_green_state,
+    write_review_pack,
+)
 from spec_agent_harness.scout.context_pack import (
     ContextPackError,
     build_context_pack,
@@ -169,6 +174,22 @@ def _record_run(
     return None
 
 
+def _load_spec(spec_path: Path) -> tuple[str, TaskSpec]:
+    try:
+        raw = spec_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        typer.echo(f"SPEC ERROR: cannot read {spec_path}: {exc}")
+        raise typer.Exit(code=2) from exc
+
+    try:
+        spec = parse_task_spec(raw)
+    except SpecParseError as exc:
+        typer.echo(f"SPEC INVALID: {exc}")
+        raise typer.Exit(code=2) from exc
+
+    return raw, spec
+
+
 @app.command()
 def check(
     spec_path: Annotated[
@@ -183,17 +204,7 @@ def check(
 ) -> None:
     """Validate a TASK-SPEC, enforce scope, and run its gate commands."""
     repo_root = Path.cwd()
-    try:
-        raw = spec_path.read_text(encoding="utf-8")
-    except OSError as exc:
-        typer.echo(f"SPEC ERROR: cannot read {spec_path}: {exc}")
-        raise typer.Exit(code=2) from exc
-
-    try:
-        spec = parse_task_spec(raw)
-    except SpecParseError as exc:
-        typer.echo(f"SPEC INVALID: {exc}")
-        raise typer.Exit(code=2) from exc
+    raw, spec = _load_spec(spec_path)
 
     report: GateReport
     try:
@@ -274,3 +285,43 @@ def scout(
         raise typer.Exit(code=2) from exc
 
     typer.echo(f"CONTEXT PACK: {output} ({len(pack)} chars)")
+
+
+@app.command("pack-review")
+def pack_review(
+    spec_path: Annotated[
+        Path,
+        typer.Argument(
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help="Path to a TASK-SPEC Markdown file.",
+        ),
+    ],
+) -> None:
+    """Build a sandwich review pack for a passing TASK-SPEC run."""
+    repo_root = Path.cwd()
+    raw, spec = _load_spec(spec_path)
+
+    try:
+        run_dir = run_dir_for(repo_root, spec.task_id)
+        state = load_run_state(run_dir)
+    except EscalationError as exc:
+        typer.echo(f"REVIEW PACK ERROR: {exc}")
+        raise typer.Exit(code=2) from exc
+
+    if state is None:
+        typer.echo("REVIEW PACK ERROR: no run state; run harness check first")
+        raise typer.Exit(code=2)
+
+    if not is_green_state(state):
+        typer.echo("REVIEW PACK ERROR: last gate report is not green")
+        raise typer.Exit(code=1)
+
+    try:
+        pack_path = write_review_pack(repo_root, raw, spec, state)
+    except ReviewPackError as exc:
+        typer.echo(f"REVIEW PACK ERROR: {exc}")
+        raise typer.Exit(code=2) from exc
+
+    typer.echo(f"REVIEW PACK: {pack_path}")
