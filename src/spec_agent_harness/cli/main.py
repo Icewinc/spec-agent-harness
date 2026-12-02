@@ -148,6 +148,8 @@ def _record_run(
             if failed_gates:
                 failure_signature = failed_gates[0].error_signature
                 machine.record_failure(FailureKind.MECHANICAL, failure_signature)
+        else:
+            machine.execution_succeeded()
 
     status = "PASS" if report.passed else "FAIL"
     if machine.state is TaskState.FUSE_BLOWN:

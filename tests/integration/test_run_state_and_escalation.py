@@ -80,6 +80,56 @@ def test_scope_violation_fuses_and_writes_packet(
     assert str(repo) not in packet
 
 
+def test_passing_run_transitions_to_phase_4_review(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _init_repo(tmp_path)
+    (repo / "src" / "allowed.py").write_text("VALUE = 2\n", encoding="utf-8")
+    spec_path = _materialize_spec(repo, tmp_path, "valid_spec.md")
+    monkeypatch.chdir(repo)
+
+    result = CliRunner().invoke(app, ["check", str(spec_path)])
+
+    assert result.exit_code == 0, result.output
+    state = _read_json(repo / ".harness" / "runs" / "TASK-VALID" / "state.json")
+    assert state["state_machine"]["state"] == "PHASE_4_REVIEW"
+    assert state["last_attempt_passed"] is True
+    assert state["attempts"][-1]["status"] == "PASS"
+
+
+def test_tier1_passing_run_transitions_to_done(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _init_repo(tmp_path)
+    (repo / "src" / "allowed.py").write_text("VALUE = 2\n", encoding="utf-8")
+    base_sha = _git(repo, "rev-parse", "HEAD").strip()
+    spec_path = tmp_path / "tier1_spec.md"
+    spec_path.write_text(
+        "---\n"
+        'task_id: "TASK-TIER1"\n'
+        'title: "Tier 1 passing task"\n'
+        "tier: 1\n"
+        f'base_commit: "{base_sha}"\n'
+        "allowed_files:\n"
+        '  - "src/allowed.py"\n'
+        "gate_commands:\n"
+        "  - \"grep -q 'VALUE = 2' src/allowed.py\"\n"
+        "---\n"
+        "\n"
+        "# TASK-SPEC: Tier 1 passing task\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(repo)
+
+    result = CliRunner().invoke(app, ["check", str(spec_path)])
+
+    assert result.exit_code == 0, result.output
+    state = _read_json(repo / ".harness" / "runs" / "TASK-TIER1" / "state.json")
+    assert state["state_machine"]["state"] == "DONE"
+
+
 def test_repeated_gate_failure_fuses_after_two_attempts(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
