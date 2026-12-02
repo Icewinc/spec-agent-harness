@@ -1,0 +1,260 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import { Badge } from "./components/Badges";
+import { RunDetail } from "./components/RunDetail";
+import { RunSelector } from "./components/RunSelector";
+import {
+  DOMAIN_FILTERS,
+  defaultTaskId,
+  filterRuns,
+  parseRunBundle,
+} from "./lib";
+import type { RunBundle } from "./types";
+
+interface Notice {
+  kind: "ok" | "error";
+  text: string;
+}
+
+const NOTICE_STYLES = {
+  ok: "border-emerald-500/30 bg-emerald-500/10 text-emerald-200",
+  error: "border-rose-500/30 bg-rose-500/10 text-rose-200",
+} as const;
+
+export default function App() {
+  const [bundle, setBundle] = useState<RunBundle | null>(null);
+  const [source, setSource] = useState<"demo" | "local">("demo");
+  const [domain, setDomain] = useState<string>("all");
+  const [selectedTaskId, setSelectedTaskId] = useState<string>("");
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [loading, setLoading] = useState(true);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const loadDemo = useCallback(async () => {
+    setLoading(true);
+    try {
+      const response = await fetch(
+        `${import.meta.env.BASE_URL}demo_bundle.json`,
+        { cache: "no-store" },
+      );
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const parsed = parseRunBundle(await response.text());
+      setBundle(parsed);
+      setSource("demo");
+      setDomain("all");
+      setSelectedTaskId(defaultTaskId(parsed.runs));
+      setNotice(null);
+    } catch (error) {
+      setNotice({
+        kind: "error",
+        text: `内置示例加载失败：${
+          error instanceof Error ? error.message : "未知错误"
+        }`,
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadDemo();
+  }, [loadDemo]);
+
+  const visibleRuns = useMemo(
+    () => (bundle ? filterRuns(bundle.runs, domain) : []),
+    [bundle, domain],
+  );
+  const selectedRun = useMemo(() => {
+    if (visibleRuns.length === 0) {
+      return null;
+    }
+    return (
+      visibleRuns.find((run) => run.task_id === selectedTaskId) ?? visibleRuns[0]
+    );
+  }, [visibleRuns, selectedTaskId]);
+
+  async function handleFile(file: File | undefined) {
+    if (!file) {
+      return;
+    }
+    try {
+      const parsed = parseRunBundle(await file.text());
+      setBundle(parsed);
+      setSource("local");
+      setDomain("all");
+      setSelectedTaskId(defaultTaskId(parsed.runs));
+      setNotice({
+        kind: "ok",
+        text: `已导入本地 Bundle：${parsed.runs.length} 个 Run。数据仅在浏览器本地处理，未上传。`,
+      });
+    } catch (error) {
+      setNotice({
+        kind: "error",
+        text: `导入失败：${error instanceof Error ? error.message : "未知错误"}`,
+      });
+    } finally {
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+    }
+  }
+
+  return (
+    <div className="min-h-screen bg-[#070b14] text-slate-100">
+      <div
+        className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_at_top,rgba(56,189,248,0.10),transparent_60%)]"
+        aria-hidden="true"
+      />
+
+      <header className="sticky top-0 z-20 border-b border-white/10 bg-[#070b14]/85 backdrop-blur">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-3 px-4 py-3 lg:px-8">
+          <div className="flex items-center gap-3">
+            <div className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-sky-400 to-cyan-600 text-xs font-bold text-slate-950">
+              SA
+            </div>
+            <div>
+              <p className="text-sm font-semibold tracking-tight">
+                Spec Agent Harness
+              </p>
+              <p className="text-[11px] text-slate-400">
+                确定性门禁 · 运行审计控制台
+              </p>
+            </div>
+          </div>
+
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <span className="hidden text-[11px] text-slate-500 sm:inline">
+              {source === "demo" ? "内置真实录制示例" : "本地 Bundle"}
+            </span>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json"
+              className="sr-only"
+              onChange={(event) => {
+                void handleFile(event.target.files?.[0]);
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-200 transition-colors hover:bg-sky-500/25"
+            >
+              导入本地 runs_bundle.json
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void loadDemo();
+              }}
+              className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-white/10"
+            >
+              重置内置示例
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="relative mx-auto max-w-7xl space-y-6 px-4 py-6 lg:px-8">
+        {notice ? (
+          <div
+            className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-xs leading-relaxed ${NOTICE_STYLES[notice.kind]}`}
+          >
+            <span>{notice.text}</span>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              className="shrink-0 text-current/70 hover:text-current"
+              aria-label="关闭提示"
+            >
+              ×
+            </button>
+          </div>
+        ) : null}
+
+        {loading ? (
+          <p className="py-24 text-center text-sm text-slate-400">
+            正在加载内置示例…
+          </p>
+        ) : bundle === null ? (
+          <div className="space-y-3 py-24 text-center">
+            <p className="text-sm text-slate-300">内置示例不可用</p>
+            <p className="text-xs text-slate-500">
+              请确认 <code className="font-mono">demo_bundle.json</code> 与页面一同部署。
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                void loadDemo();
+              }}
+              className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs text-slate-200 hover:bg-white/10"
+            >
+              重新加载
+            </button>
+          </div>
+        ) : (
+          <>
+            <section className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="mr-1 text-[11px] uppercase tracking-wider text-slate-500">
+                  场景
+                </span>
+                {DOMAIN_FILTERS.map((filter) => {
+                  const active = domain === filter.value;
+                  return (
+                    <button
+                      key={filter.value}
+                      type="button"
+                      onClick={() => setDomain(filter.value)}
+                      className={`flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs transition-colors ${
+                        active
+                          ? "border-white/30 bg-white text-slate-950"
+                          : "border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/10"
+                      }`}
+                    >
+                      {filter.label}
+                      {"primary" in filter && filter.primary ? (
+                        <Badge tone={active ? "neutral" : "info"}>主推</Badge>
+                      ) : null}
+                    </button>
+                  );
+                })}
+                <span className="ml-auto text-[11px] text-slate-500">
+                  {bundle.runs.length} 个录制 Run · schema v{bundle.schema_version}
+                </span>
+              </div>
+
+              {visibleRuns.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-white/10 px-4 py-10 text-center text-xs text-slate-400">
+                  当前场景没有可展示的 Run。
+                </p>
+              ) : (
+                <RunSelector
+                  runs={visibleRuns}
+                  selectedTaskId={selectedRun?.task_id ?? ""}
+                  onSelect={setSelectedTaskId}
+                />
+              )}
+            </section>
+
+            {selectedRun ? (
+              <RunDetail
+                run={selectedRun}
+                generatedAt={bundle.generated_at}
+                source={source}
+              />
+            ) : null}
+          </>
+        )}
+      </main>
+
+      <footer className="relative border-t border-white/5 px-4 py-6 text-center text-[11px] leading-relaxed text-slate-500 lg:px-8">
+        纯静态控制台 · 零后端 · 零数据库。所有内置案例均由仓库内{" "}
+        <code className="font-mono text-slate-400">harness export-ui</code>{" "}
+        真实导出；本地导入的文件不会离开你的浏览器。
+      </footer>
+    </div>
+  );
+}
