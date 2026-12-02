@@ -32,6 +32,12 @@ from spec_agent_harness.review.sandwich_pack import (
     is_green_state,
     write_review_pack,
 )
+from spec_agent_harness.review.ui_export import (
+    DEFAULT_DOMAIN_TAG,
+    FROZEN_SPEC_FILENAME,
+    ExportError,
+    write_runs_bundle,
+)
 from spec_agent_harness.scout.context_pack import (
     ContextPackError,
     build_context_pack,
@@ -39,6 +45,8 @@ from spec_agent_harness.scout.context_pack import (
 
 DEFAULT_CONTEXT_PACK_OUTPUT = Path("context_pack.md")
 DEFAULT_CONTEXT_PACK_MAX_CHARS = 12_000
+DEFAULT_RUNS_DIR = Path(".harness/runs")
+DEFAULT_UI_BUNDLE_OUTPUT = Path("runs_bundle.json")
 
 app = typer.Typer(no_args_is_help=True)
 
@@ -170,6 +178,11 @@ def _record_run(
         attempts=attempts,
         last_attempt_passed=report.passed,
     )
+    try:
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / FROZEN_SPEC_FILENAME).write_text(raw_spec, encoding="utf-8")
+    except OSError as exc:
+        raise EscalationError(f"cannot save frozen spec: {exc}") from exc
     save_run_state(run_dir, run_state)
     if machine.state is TaskState.FUSE_BLOWN:
         return write_escalation_packet(repo_root, raw_spec, spec, run_state, report)
@@ -327,3 +340,42 @@ def pack_review(
         raise typer.Exit(code=2) from exc
 
     typer.echo(f"REVIEW PACK: {pack_path}")
+
+
+@app.command("export-ui")
+def export_ui(
+    runs_dir: Annotated[
+        Path,
+        typer.Option(
+            "--runs-dir",
+            help="Directory containing harness run directories.",
+        ),
+    ] = DEFAULT_RUNS_DIR,
+    output: Annotated[
+        Path,
+        typer.Option(
+            "--output",
+            "-o",
+            help="Output runs_bundle.json path.",
+        ),
+    ] = DEFAULT_UI_BUNDLE_OUTPUT,
+    domain_tag: Annotated[
+        str,
+        typer.Option(
+            "--domain-tag",
+            help="Default domain tag for runs without meta.json.",
+        ),
+    ] = DEFAULT_DOMAIN_TAG,
+) -> None:
+    """Export sanitized run states as a runs_bundle.json for the static console."""
+    try:
+        bundle_path = write_runs_bundle(
+            runs_dir,
+            output,
+            default_domain_tag=domain_tag,
+        )
+    except ExportError as exc:
+        typer.echo(f"EXPORT ERROR: {exc}")
+        raise typer.Exit(code=2) from exc
+
+    typer.echo(f"UI BUNDLE: {bundle_path}")
