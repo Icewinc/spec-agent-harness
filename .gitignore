@@ -1,0 +1,8 @@
+.venv/
+.harness/
+__pycache__/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+.DS_Store
