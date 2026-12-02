@@ -362,7 +362,11 @@ def build(output: Path) -> Path:
         _require(result, 0, "export-ui")
 
     data = _verify_bundle(output)
-    print(f"demo bundle written: {output.relative_to(REPO_ROOT)}")
+    try:
+        display = output.relative_to(REPO_ROOT)
+    except ValueError:
+        display = output
+    print(f"demo bundle written: {display}")
     for run in data["runs"]:
         attempts = len(run["attempts"])  # type: ignore[arg-type]
         print(
