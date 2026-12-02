@@ -1,5 +1,7 @@
 # spec-agent-harness
 
+> **在线审计控制台**：<https://icewinc.github.io/spec-agent-harness/> —— 打开即可查看 3 个真实录制的运行轨迹；也可以导入你自己用 `harness export-ui` 生成的 `runs_bundle.json`，数据仅在浏览器本地处理。
+
 一个面向单人/小团队的 **Spec 驱动多模型 Agent 协作编排与门禁框架（Local-First Harness）**。
 
 核心目标：把“**探索压缩（Scout & Compress）→ 强规划冻结契约（Frozen Spec）→ 切片执行（Slice Execution）→ 确定性硬门禁与熔断升级（Hard Gates & Circuit Breaker）→ 强审 Diff（Sandwich Review）**”方法论，沉淀为一套可确定性校验、可由本地 Agent 逐步开发演进的轻量工程底座。
@@ -26,6 +28,7 @@
 | 运行态与升级包 | `review/escalation.py` | `.harness/runs/<task_id>/state.json` 记录每次 Attempt；熔断时自动生成 `escalation_packet.md` |
 | AST 上下文压缩 | `scout/context_pack.py` | 提取目录树、类/函数公共签名、类型注解与 docstring，按预算裁剪成 `context_pack.md` |
 | 三明治审查包 | `review/sandwich_pack.py` | 汇总 Frozen Spec + 全绿门禁报告 + 完整 `git diff`，生成 `review_pack.md` 供强模型终审 |
+| UI 数据导出 | `review/ui_export.py` | 聚合运行态为 `runs_bundle.json`（Schema v1.0），脱敏并硬拦截本机路径后供静态控制台展示 |
 
 ## 快速开始
 
@@ -96,6 +99,14 @@ uv run harness pack-review path/to/TASK-001.md
 
 生成 `review_pack.md`（Frozen Spec + 全绿报告 + 完整 Diff），可直接复制给强模型做架构与隐性风险终审。
 
+**5. 可视化审计（可选）**
+
+```bash
+uv run harness export-ui --output runs_bundle.json
+```
+
+打开[在线控制台](https://icewinc.github.io/spec-agent-harness/)，点击右上角「导入本地 `runs_bundle.json`」，即可在浏览器里查看四段式状态机、每次 Attempt 的门禁结果、Scope Guard 范围对照与双包预览。导出器会自动脱敏本机路径，并在发现 `/Users/`、`/home/`、`C:\Users\` 时直接报错拦截。
+
 ### 产物布局
 
 ```text
@@ -118,6 +129,25 @@ uv run harness pack-review path/to/TASK-001.md
 | Tier 1 执行通过 | 直接 `DONE`，跳过 Phase 4 强审 |
 | Tier 2/3 执行通过 | 进入 `PHASE_4_REVIEW`，可生成 Sandwich Review Pack |
 
+## 真实业务案例：STM32 开关电源 DVT
+
+[`examples/stm32-smps-dvt/`](examples/stm32-smps-dvt/) 是一个完整可运行的虚构业务工程：基于 `STM32G474`（HRTIM 数字控制）的 `24V / 300W` 数字开关电源模块 DVT 产线判定规则。
+
+- AI 只允许修改 `rules/stm32_smps_dvt_limits.yaml`；`engine/dvt_evaluator.py` 与 `tests/` 是受保护核心；
+- 30 条虚构实测样本（16 正常 + 6 边界 + 8 已知不良品），回归门禁强断言**已知不良品漏检数 == 0**；
+- 硬红线不可放宽：死区时间 `>= 120 ns`、耐压漏电流 `<= 1.0 mA`、输出纹波 `<= 120 mVpp`。
+
+```bash
+cd examples/stm32-smps-dvt
+uv run pytest tests/test_dvt_regression.py -q
+```
+
+重新生成控制台内置的 3 个真实录制 Run（熔断、机械错自愈、代码切片通关）：
+
+```bash
+uv run python scripts/build_demo_bundle.py
+```
+
 ## 目录结构
 
 ```text
@@ -134,16 +164,21 @@ spec-agent-harness/
 │   │   └── 03-v04-console-and-stm32-demo.md  # v0.4 控制台与 STM32 案例规范
 │   └── templates/
 │       └── task-spec.template.md             # 机器可解析的 TASK-SPEC 模板
+├── examples/stm32-smps-dvt/                  # STM32 开关电源 DVT 真实业务案例
+├── scripts/build_demo_bundle.py              # 真实运行并导出 demo_bundle.json
 ├── src/spec_agent_harness/
 │   ├── domain/                               # 纯领域模型（零 IO）：spec.py、state_machine.py
 │   ├── gates/                                # scope_guard.py、runner.py
 │   ├── scout/                                # context_pack.py
-│   ├── review/                               # escalation.py、sandwich_pack.py
+│   ├── review/                               # escalation.py、sandwich_pack.py、ui_export.py
 │   └── cli/                                  # main.py
-└── tests/
-    ├── unit/
-    ├── integration/
-    └── fixtures/
+├── tests/
+│   ├── unit/
+│   ├── integration/
+│   └── fixtures/
+└── web/                                      # 静态审计控制台（Vite + React + TS + Tailwind）
+    ├── public/demo_bundle.json               # 由 build_demo_bundle.py 真实生成
+    └── src/
 ```
 
 ## 开发与验收
@@ -153,6 +188,9 @@ uv run ruff check .
 uv run ruff format --check .
 uv run mypy --strict src
 uv run pytest
+
+# 前端（控制台）
+cd web && npm ci && npx tsc --noEmit && npm run build
 ```
 
 领域层红线：`src/spec_agent_harness/domain/` 必须保持零外部 IO（不读文件、不跑子进程、不读环境变量、不访问网络），所有磁盘与 Git 操作下沉到 `gates/`、`review/`、`cli/`。
