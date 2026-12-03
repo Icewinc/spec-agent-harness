@@ -1,27 +1,40 @@
-# 00 - 项目宪章与核心规范（Constitution）
+# 00 - 项目宪章与核心规范（Constitution · v1.0 修订版）
 
 > 本文档是 `spec-agent-harness` 的最高工程约束（Frozen Baseline）。所有开发切片、门禁脚本与 Agent 协作均须遵守本宪章；如需变更核心规则，须先评审确认后再修订本文档。
+>
+> **v1.0 宪章修订说明（2026-12-02）**：
+> - 在完整保留 `v0.1–v0.4` 纯 Python 确定性内核（**Core 层**）不变的前提下，新增 **Platform 服务层（`services/rd_gate/`）**，用于承载可持久化运行、可上线的「开关电源与 ESP32 固件研发诊断与发版门禁平台」。
+> - 原“全局零数据库、零 Web 框架”红线修订为：**Core 层继续严守零数据库、零 Web 框架；Platform 层允许使用 `FastAPI + PostgreSQL 16 (pgvector) + SSE`，但严禁反向污染 Core 层依赖。**
 
 ---
 
-## 1. 项目定位与范围边界
+## 1. 项目定位与双层架构边界
 
-- **核心定位**：本地优先（Local-First）、CLI 驱动的 Spec-Driven 多模型协作门禁与状态机框架。
-- **聚焦范围**：只承接工程方法论落地（探索压缩、三档路由、四段式状态机、高精度执行 Spec、确定性门禁、熔断升级、三明治 Diff 审查）。
-- **明确不做（v0.1–v0.2 非目标）**：
-  - 不内置 Web 后端（FastAPI）、ORM 或重型数据库（统一采用本地文件系统 + JSON/YAML 状态持久化）。
-  - 不强绑定特定模型厂商或外部编排框架（保持纯 Python 核心解耦，未来通过独立适配器按需接入）。
-  - 保持单切片轻量聚焦（每个原子开发切片控制在约 45–60 分钟可独立验收的粒度）。
+- **Core 层（`src/spec_agent_harness/`，v0.1–v0.4 冻结基线）**：
+  - 本地优先（Local-First）、CLI 驱动的 Spec-Driven 多模型协作门禁与状态机框架。
+  - **强约束**：零数据库、零 Web 后端、零前端构建依赖；`domain/` 严禁任何外部 IO。
+- **Platform 层（`services/rd_gate/` + `docker-compose.yml`，v1.0 演进主线）**：
+  - 基于 Core 层确定性护栏落地的**开关电源与 ESP32 固件研发诊断与发版门禁服务**。
+  - **强约束**：
+    - 仅单向依赖 Core 层（`services/rd_gate` 可调用 `spec_agent_harness`，Core 层绝不导入 `services/rd_gate`）；
+    - Platform 专属依赖（如 `fastapi`、`uvicorn`、`psycopg`/`sqlalchemy`、`pgvector`）必须放入 `pyproject.toml` 的独立可选依赖组 `[project.optional-dependencies] platform`，确保仅安装 Core CLI 时保持极简零重依赖。
+- **前端层（`web/`，静态优先 + 可选连服务）**：
+  - 保留纯静态离线演示与本地导入模式（保障 GitHub Pages 始终可用）；
+  - v1.0 可选增加连接本地/线上 Platform API 的实时审核模式。
 
 ---
 
 ## 2. 技术基线与纯度边界
 
 - **语言与工具链**：`Python >= 3.11`，使用 `uv` 管理虚拟环境、可编辑安装与依赖。
-- **核心依赖（极简原则）**：
+- **Core 层核心依赖（极简原则）**：
   - `pydantic >= 2.0`（Spec 与报告契约校验）
   - `pyyaml`（Frontmatter 解析）
   - `typer`（CLI 入口，命令名 `harness`）
+- **Platform 层核心技术栈（可选依赖组 `platform`）**：
+  - `FastAPI` + `uvicorn`（异步 API 与 SSE 流式推流）
+  - `PostgreSQL 16` + `pgvector`（单一持久化底座：业务/文档/向量/任务事件流/Golden Dataset，支持 `Docker Compose` 一键拉起）
+  - `ModelRouter` 必须内置确定性离线模式（`OFFLINE_DETERMINISTIC`），保证无外部付费 API Key 时本地单测与 CI 全绿。
 - **静态门禁工具与默认配置**：
   - `ruff`（默认规则 `ruff check .` + 格式检查 `ruff format --check .`）
   - `mypy --strict` + `pydantic.mypy` 插件（配置在 `pyproject.toml`）
@@ -29,10 +42,14 @@
   - 门禁子进程默认超时：`300` 秒（可在 Spec 中按需覆盖）
 - **路径归一化规范**：所有参与对比和报告的路径统一归一化为**仓库相对 POSIX 路径**（使用 `/` 分隔，去除前导 `./` 与冗余斜杠，禁止绝对路径或 `..` 逃逸）。
 - **架构分层与纯度红线**：
-  - `domain/` **严禁包含任何外部 IO**（禁止文件读写、子进程调用、环境变量/网络访问）。例如 `domain/spec.py` 只暴露纯函数 `parse_task_spec(raw_markdown: str) -> TaskSpec`；磁盘文件读取统一放在 `cli/`（或外围 loader）层。
+  - `domain/`（含 Core 与 Platform 各自的纯领域规则模块）**严禁包含任何外部 IO**（禁止文件读写、子进程调用、环境变量/网络/数据库访问）。
   - `gates/` 封装所有确定性外部命令执行（`git`、`ruff`、`mypy`、`pytest`），输出结构化 `GateResult`。
+- **Platform 持久化与防幻觉铁律**：
+  - **禁止自由 Text-to-SQL 与模型直写数据库**：所有数据查询必须通过参数化只读工具函数，所有业务写库只能由确定性状态机或人工审核端点执行。
+  - **禁止主观浮点置信度门控**：不得依赖 LLM 自报的 `confidence` 浮点数或脆弱的 `logprobs` 决定放行；一律采用**确定性三态门控（`PASS` / `NEEDS_REVIEW` / `FALLBACK`）**。
+  - **执行落库与 SSE 消费解耦**：任务执行按步持久化写入 PostgreSQL 事件表（支持 `idempotency_key` 幂等）；SSE 端点只订阅持久化事件流并支持 `Last-Event-ID` 断线续推，不因客户端断连中断后台任务。
 - **开源卫生与隐私红线**：
-  - 仓库源码、文档、测试固件与升级包输出中严禁硬编码本机绝对路径或个人隐私信息。
+  - 仓库源码、文档、测试固件、示例数据与导出包中严禁硬编码本机绝对路径或个人隐私信息。
   - 运行态产物与本地双端协作备忘统一放在 `.harness/`（如 `.harness/runs/`、`.harness/NOTES.md`），由 `.gitignore` 严格忽略，不进入 Git 历史。
 
 ---
@@ -84,7 +101,7 @@
 3. **红线项分阶段检查归属（Forbidden Actions Enforcement）**：
    - `no_any_type_bypass`：由 `mypy --strict` 机械检查兜底。
    - `no_new_dependencies`：由 Scope Guard 锁定 `pyproject.toml` / 锁文件不在 `allowed_files` 中间接兜底。
-   - `no_public_signature_change`：v0.1–v0.2 阶段由 Phase 4 强审 Diff 兜底；Phase 3（Slice 07 AST 签名提取器落地后）升级为机械 AST 公共签名对比门禁。
+   - `no_public_signature_change`：v0.1–v0.4 阶段由 Phase 4 强审 Diff 兜底，已具备 AST 签名对比基础能力。
 4. **分层熔断协议与错误签名归一化（Two-Tier Circuit Breaker & Error Signature）**：
    - **一击熔断（Hard Red-Line）**：修改 `allowed_files` 以外文件、破坏冻结接口、新增未授权依赖、或连续两次出现完全相同的归一化错误签名。
    - **有限自愈（Mechanical Retry）**：单纯的格式、未使用 import、简单类型标注错误，允许执行模型基于精准 `stderr` 最多重试 **2 次**；第 2 次仍失败则立即熔断。
