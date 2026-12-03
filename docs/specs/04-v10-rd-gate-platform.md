@@ -120,23 +120,27 @@
 
 > **关于 `allowed_files` 的重要说明**：本节中 `Slice 14–17` 使用的 `**` 仅作规划范围示意；实际派发给执行 Agent 并交给 `harness check` 验收的 `TASK-SPEC`，**必须将 `allowed_files` 逐文件精确枚举**（`harness check` 不展开 glob）。`Slice 13` 已预先列出精确文件清单，并明确**豁免 `no_new_dependencies`**（本片专门用于添加 `platform` 可选依赖组）。
 
-### Slice 13：PG16 底座、可选依赖组、6 张核心表、公开种子与 CI/边界门禁
+### Slice 13：PG16 底座、可选依赖组、6 张核心表、公开种子、本地一键启动与 CI/边界门禁
 - **目标**：
-  - 在 `pyproject.toml` 新增 `[project.optional-dependencies] platform` 与 `[tool.pytest.ini_options] pythonpath = ["."]`；
+  - 在 `pyproject.toml` 新增 `[project.optional-dependencies] platform`（DB 驱动锁定 `psycopg[binary,pool]` v3 异步连接/连接池，避免阻塞 FastAPI async SSE 事件循环）与 `[tool.pytest.ini_options] pythonpath = ["."]`；
   - 更新 `.gitignore` 忽略 `.env`、`.env.*`（保留 `!.env.example`）；
   - 更新 `.github/workflows/ci.yml`：安装 `--extra platform`、`mypy --strict src services`，并接入 `pgvector/pgvector:pg16` service container 跑真实 PG 冒烟测试；
   - 同步 `AGENTS.md` 中的 `mypy --strict src services` 命令；
-  - `docker-compose.yml` 本片先仅定义 `db`（`pgvector/pgvector:pg16`，`Dockerfile` 与 `app` 放 Slice 16）；
-  - 实现 `services/rd_gate/db/` 手写幂等 SQL 迁移（6 张表、`vector(384)`、`schema_migrations`）与 `services/rd_gate/seeds/` 公开官方短摘录种子（成对 `active` + `superseded` 版本）；
+  - `docker-compose.yml` 本片先仅定义 `db`（`pgvector/pgvector:pg16`，`Dockerfile` 与 `app` 放 Slice 16；CI 与 Docker `pg16` 始终为权威验证基线，本地开发兼容已运行的 PG 16–18 + `pgvector`）；
+  - 实现 `services/rd_gate/db/` 手写幂等 SQL 迁移（6 张表、`vector(384)`、`schema_migrations`）与 `services/rd_gate/seeds/controlled_docs.json`（同文件包含 `docs` 与 `chunks` 公开官方短摘录，成对 `active` + `superseded` 版本；`embedding` 不预存，由 loader 写入时用确定性 384 维哈希向量实时生成）；
+  - 新增本地一键启动/停止脚本 `scripts/dev_up.sh` 与 `scripts/dev_down.sh`（严禁硬编码用户名、密码或本机绝对路径）：① 若 `.env` 不存在则从 `.env.example` 复制且不覆盖已有 `.env`；② 优先使用 `RD_GATE_DATABASE_URL`，否则按「已运行的本机 PostgreSQL（探测 PATH / `Postgres.app` / Homebrew 且校验 `vector` 扩展）→ `docker info` 可用时 `docker compose up -d db` → 均不可用时打印安装指引并非零退出」执行；③ 幂等建库、跑迁移与种子加载并打印启动命令；并在 `README.md` 补充最小「本地一键启动」小节；
   - 增加 `tests/unit/test_core_isolation.py` 机械扫描 `src/spec_agent_harness/` 零导入 `services`，以及 `RD_GATE_TEST_DATABASE_URL` 条件触发的 PG 冒烟测试。
 - **精确可变动文件清单（可直接用于 Slice 13 `TASK-SPEC`）**：
   - `.gitignore`
   - `.env.example`
   - `.github/workflows/ci.yml`
   - `AGENTS.md`
+  - `README.md`
   - `pyproject.toml`
   - `uv.lock`
   - `docker-compose.yml`
+  - `scripts/dev_up.sh`
+  - `scripts/dev_down.sh`
   - `services/__init__.py`
   - `services/rd_gate/__init__.py`
   - `services/rd_gate/config.py`
@@ -147,7 +151,7 @@
   - `services/rd_gate/seeds/controlled_docs.json`
   - `tests/unit/test_core_isolation.py`
   - `tests/unit/test_rd_gate_schema.py`
-- **验收标准**：`uv run ruff check . && uv run ruff format --check . && uv run mypy --strict src services && uv run pytest` 全绿；`docker compose config` 通过；设置 `RD_GATE_TEST_DATABASE_URL` 时真实 PG16 建表与种子写入冒烟通过（未设置时干净 skip）。
+- **验收标准**：`uv run ruff check . && uv run ruff format --check . && uv run mypy --strict src services && uv run pytest` 全绿；`docker compose config` 与 `bash -n scripts/dev_up.sh && bash -n scripts/dev_down.sh` 通过；设置 `RD_GATE_TEST_DATABASE_URL` 时真实 PG 建表与种子写入冒烟通过（未设置时干净 skip）。
 
 ### Slice 14：版本隔离混合检索与参数化只读工具集
 - **目标**：实现 `services/rd_gate/retrieval/`（确定性 384 维哈希向量 + PG `pgvector`/关键词 RRF 混合检索 + 内存仓储测试后端）与 `services/rd_gate/tools/` 参数化只读工具集，强过滤 `(target_component, rev_version, effective_status='active')` 与强制页码锚点。
