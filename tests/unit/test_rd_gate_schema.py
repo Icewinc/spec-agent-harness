@@ -21,6 +21,7 @@ from services.rd_gate.seeds import (
     SeedPayload,
     hash_embedding,
     load_seed_payload,
+    load_seeds,
 )
 
 if TYPE_CHECKING:
@@ -156,8 +157,6 @@ def test_migrations_create_six_tables_with_vector_384() -> None:
 
 @requires_database
 def test_seed_loading_is_idempotent_and_version_isolated() -> None:
-    from services.rd_gate.seeds import load_seeds
-
     payload: SeedPayload = load_seed_payload()
 
     async def check(conn: AsyncConnection[Any]) -> None:
@@ -218,3 +217,96 @@ def test_seed_loading_is_idempotent_and_version_isolated() -> None:
         assert orphan_chunks[0] == 0
 
     _run(check)
+
+
+@requires_database
+def test_schema_constraints_reject_invalid_chunks() -> None:
+    psycopg = pytest.importorskip("psycopg")
+
+    async def check(conn: AsyncConnection[Any]) -> None:
+        await load_seeds(conn)
+
+        insert = """
+            INSERT INTO doc_chunks (
+                chunk_id, doc_id, target_component, rev_version, doc_category,
+                page_num, section_ref, content, embedding
+            )
+            SELECT %s, doc_id, target_component, rev_version,
+                   %s, %s, 'test', 'test', embedding
+            FROM doc_chunks
+            LIMIT 1
+        """
+
+        with pytest.raises(psycopg.errors.CheckViolation):
+            await conn.execute(insert, ("bad-page", "datasheet", 0))
+        with pytest.raises(psycopg.errors.CheckViolation):
+            await conn.execute(insert, ("bad-category", "not-a-category", 1))
+        with pytest.raises(psycopg.errors.ForeignKeyViolation):
+            await conn.execute(
+                """
+                INSERT INTO doc_chunks (
+                    chunk_id, doc_id, target_component, rev_version, doc_category,
+                    page_num, section_ref, content, embedding
+                )
+                SELECT 'bad-doc', 'missing-doc', target_component, rev_version,
+                       doc_category, page_num, 'test', 'test', embedding
+                FROM doc_chunks
+                LIMIT 1
+                """
+            )
+
+    _run(check)
+
+
+@requires_database
+def test_database_bootstrap_commits_on_non_autocommit_connection() -> None:
+    psycopg = pytest.importorskip("psycopg")
+    psycopg_sql = pytest.importorskip("psycopg.sql")
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    from services.rd_gate.db.migrations import apply_migrations, ensure_database
+
+    params = {
+        key: str(value)
+        for key, value in conninfo_to_dict(DATABASE_URL).items()
+        if value is not None
+    }
+    dbname = f"rd_gate_boot_{uuid.uuid4().hex[:12]}"
+    database_url = make_conninfo(**{**params, "dbname": dbname})
+    maintenance_url = make_conninfo(**{**params, "dbname": "postgres"})
+
+    async def scenario() -> None:
+        try:
+            assert await ensure_database(database_url) is True
+            assert await ensure_database(database_url) is False
+
+            # Deliberately no context manager/commit: closing a non-autocommit
+            # connection must not be what makes the schema and seeds persist.
+            conn = await psycopg.AsyncConnection.connect(database_url)
+            try:
+                assert await apply_migrations(conn) == ["0001_initial_schema"]
+                seed_result = await load_seeds(conn)
+            finally:
+                await conn.close()
+
+            async with await psycopg.AsyncConnection.connect(
+                database_url, autocommit=True
+            ) as conn:
+                counts = await (
+                    await conn.execute(
+                        "SELECT (SELECT count(*) FROM controlled_docs), "
+                        "(SELECT count(*) FROM doc_chunks)"
+                    )
+                ).fetchone()
+                assert counts == (seed_result.docs, seed_result.chunks)
+        finally:
+            async with await psycopg.AsyncConnection.connect(
+                maintenance_url, autocommit=True
+            ) as conn:
+                await conn.execute(
+                    psycopg_sql.SQL("DROP DATABASE IF EXISTS {}").format(
+                        psycopg_sql.Identifier(dbname)
+                    )
+                )
+
+    asyncio.run(scenario())

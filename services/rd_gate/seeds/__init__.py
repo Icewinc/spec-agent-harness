@@ -16,9 +16,12 @@ import unicodedata
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from importlib.resources import files
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
+
+if TYPE_CHECKING:
+    from psycopg import AsyncConnection
 
 EMBEDDING_DIM = 384
 
@@ -27,12 +30,6 @@ _WHITESPACE_RE = re.compile(r"\s+")
 
 DocCategory = Literal["datasheet", "errata", "dvt_spec", "sop"]
 EffectiveStatus = Literal["active", "superseded"]
-
-
-class _AsyncConnection(Protocol):
-    async def execute(
-        self, query: str, params: Sequence[Any] | None = None, /
-    ) -> Any: ...
 
 
 class SeedDoc(BaseModel):
@@ -136,37 +133,16 @@ def vector_literal(vector: Sequence[float]) -> str:
 
 
 async def load_seeds(
-    conn: _AsyncConnection, payload: SeedPayload | None = None
+    conn: AsyncConnection[Any], payload: SeedPayload | None = None
 ) -> SeedLoadResult:
-    """Idempotently upsert the seed corpus into PostgreSQL."""
+    """Idempotently upsert the seed corpus into PostgreSQL.
+
+    The function owns its transaction: it commits before returning when the
+    caller's connection is not already inside an explicit transaction, so a
+    pooled (non-autocommit) connection cannot silently roll the seeds back.
+    """
     data = payload or load_seed_payload()
     docs_by_id = {doc.doc_id: doc for doc in data.docs}
-
-    for doc in data.docs:
-        await conn.execute(
-            """
-            INSERT INTO controlled_docs (
-                doc_id, target_component, doc_category, rev_version,
-                effective_status, source_url, license_note
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (doc_id) DO UPDATE SET
-                target_component = EXCLUDED.target_component,
-                doc_category = EXCLUDED.doc_category,
-                rev_version = EXCLUDED.rev_version,
-                effective_status = EXCLUDED.effective_status,
-                source_url = EXCLUDED.source_url,
-                license_note = EXCLUDED.license_note
-            """,
-            (
-                doc.doc_id,
-                doc.target_component,
-                doc.doc_category,
-                doc.rev_version,
-                doc.effective_status,
-                doc.source_url,
-                doc.license_note,
-            ),
-        )
 
     chunk_rows: list[tuple[Any, ...]] = []
     for chunk in data.chunks:
@@ -185,24 +161,51 @@ async def load_seeds(
             )
         )
 
-    for row in chunk_rows:
-        await conn.execute(
-            """
-            INSERT INTO doc_chunks (
-                chunk_id, doc_id, target_component, rev_version, doc_category,
-                page_num, section_ref, content, embedding
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::vector)
-            ON CONFLICT (chunk_id) DO UPDATE SET
-                doc_id = EXCLUDED.doc_id,
-                target_component = EXCLUDED.target_component,
-                rev_version = EXCLUDED.rev_version,
-                doc_category = EXCLUDED.doc_category,
-                page_num = EXCLUDED.page_num,
-                section_ref = EXCLUDED.section_ref,
-                content = EXCLUDED.content,
-                embedding = EXCLUDED.embedding
-            """,
-            row,
-        )
+    async with conn.transaction():
+        for doc in data.docs:
+            await conn.execute(
+                """
+                INSERT INTO controlled_docs (
+                    doc_id, target_component, doc_category, rev_version,
+                    effective_status, source_url, license_note
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (doc_id) DO UPDATE SET
+                    target_component = EXCLUDED.target_component,
+                    doc_category = EXCLUDED.doc_category,
+                    rev_version = EXCLUDED.rev_version,
+                    effective_status = EXCLUDED.effective_status,
+                    source_url = EXCLUDED.source_url,
+                    license_note = EXCLUDED.license_note
+                """,
+                (
+                    doc.doc_id,
+                    doc.target_component,
+                    doc.doc_category,
+                    doc.rev_version,
+                    doc.effective_status,
+                    doc.source_url,
+                    doc.license_note,
+                ),
+            )
+
+        for row in chunk_rows:
+            await conn.execute(
+                """
+                INSERT INTO doc_chunks (
+                    chunk_id, doc_id, target_component, rev_version, doc_category,
+                    page_num, section_ref, content, embedding
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::vector)
+                ON CONFLICT (chunk_id) DO UPDATE SET
+                    doc_id = EXCLUDED.doc_id,
+                    target_component = EXCLUDED.target_component,
+                    rev_version = EXCLUDED.rev_version,
+                    doc_category = EXCLUDED.doc_category,
+                    page_num = EXCLUDED.page_num,
+                    section_ref = EXCLUDED.section_ref,
+                    content = EXCLUDED.content,
+                    embedding = EXCLUDED.embedding
+                """,
+                row,
+            )
 
     return SeedLoadResult(docs=len(data.docs), chunks=len(data.chunks))

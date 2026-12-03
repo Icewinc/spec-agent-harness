@@ -48,18 +48,23 @@ def migrations() -> tuple[Migration, ...]:
 
 
 async def apply_migrations(conn: AsyncConnection[Any]) -> list[str]:
-    """Apply pending migrations and return the versions applied by this call."""
-    await conn.execute(_SCHEMA_MIGRATIONS_DDL)
-    rows = await (
-        await conn.execute("SELECT version FROM schema_migrations")
-    ).fetchall()
-    applied = {row[0] for row in rows}
+    """Apply pending migrations and return the versions applied by this call.
 
+    The function owns its transaction: it commits before returning when the
+    caller's connection is not already inside an explicit transaction, so a
+    pooled (non-autocommit) connection cannot silently roll the schema back.
+    """
     newly_applied: list[str] = []
-    for migration in migrations():
-        if migration.version in applied:
-            continue
-        async with conn.transaction():
+    async with conn.transaction():
+        await conn.execute(_SCHEMA_MIGRATIONS_DDL)
+        rows = await (
+            await conn.execute("SELECT version FROM schema_migrations")
+        ).fetchall()
+        applied = {row[0] for row in rows}
+
+        for migration in migrations():
+            if migration.version in applied:
+                continue
             cursor = AsyncClientCursor(conn)
             try:
                 await cursor.execute(migration.sql_text)
@@ -69,7 +74,7 @@ async def apply_migrations(conn: AsyncConnection[Any]) -> list[str]:
                 "INSERT INTO schema_migrations (version) VALUES (%s)",
                 (migration.version,),
             )
-        newly_applied.append(migration.version)
+            newly_applied.append(migration.version)
     return newly_applied
 
 
@@ -112,7 +117,9 @@ def _redact_database_url(database_url: str) -> str:
 async def _migrate_and_seed(
     database_url: str, seed: bool
 ) -> tuple[list[str], SeedLoadResult | None]:
-    async with await AsyncConnection.connect(database_url, autocommit=True) as conn:
+    # Deliberately not autocommit: the migration and seed helpers own their
+    # transactions and must persist through a normal pooled-style connection.
+    async with await AsyncConnection.connect(database_url) as conn:
         applied = await apply_migrations(conn)
         seed_result = await load_seeds(conn) if seed else None
     return applied, seed_result
