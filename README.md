@@ -118,6 +118,36 @@ uv run harness export-ui --output runs_bundle.json
 
 `.harness/` 已被 `.gitignore` 忽略，不会进入版本库；所有打包文本在写出前都会做本机路径替换（`<REPO>` / `<HOME>`）与 ANSI 清理。
 
+## 本地一键启动（v1.0 Platform 数据库底座）
+
+v1.0 在同仓新增 **Platform 服务层**（`services/rd_gate/`，FastAPI + PostgreSQL 16 + pgvector），当前切片先落地数据库底座：
+
+```bash
+uv sync --extra platform
+bash scripts/dev_up.sh
+```
+
+脚本会：
+
+1. 若无 `.env` 则从 `.env.example` 复制（不覆盖已有文件）；
+2. 优先使用 `RD_GATE_DATABASE_URL`；否则探测本机 Postgres.app / Homebrew PostgreSQL（需 `vector` 扩展），都不可用时再用 Docker Compose 启动 `pgvector/pgvector:pg16`；
+3. 幂等创建数据库、执行手写迁移并加载版本化公开文档种子（成对 `active` / `superseded`，写入时生成确定性 384 维哈希向量）；
+4. 打印后续 API 启动命令。
+
+停止脚本启动的 Docker 数据库（本机 PostgreSQL 不会被停止）：
+
+```bash
+bash scripts/dev_down.sh
+```
+
+真实 PostgreSQL 冒烟测试（未设置时自动跳过）：
+
+```bash
+RD_GATE_TEST_DATABASE_URL=postgresql://127.0.0.1:5432/rd_gate_test uv run pytest tests/unit/test_rd_gate_schema.py
+```
+
+平台规范见 [`docs/specs/04-v10-rd-gate-platform.md`](docs/specs/04-v10-rd-gate-platform.md)。
+
 ## 熔断规则
 
 | 情形 | 处理 |
@@ -156,16 +186,26 @@ spec-agent-harness/
 ├── LICENSE                                   # MIT
 ├── README.md
 ├── pyproject.toml
+├── .env.example                              # Platform 本地配置模板（.env 不入库）
+├── docker-compose.yml                        # 本地 PostgreSQL 16 + pgvector
 ├── docs/
 │   ├── specs/
 │   │   ├── 00-constitution.md                # 项目宪章、路由分层、状态机与红线
 │   │   ├── 01-independent-review.md          # 独立架构审核报告
 │   │   ├── 02-roadmap-and-tasks.md           # Phase 1–3 切片路线
-│   │   └── 03-v04-console-and-stm32-demo.md  # v0.4 控制台与 STM32 案例规范
+│   │   ├── 03-v04-console-and-stm32-demo.md  # v0.4 控制台与 STM32 案例规范
+│   │   └── 04-v10-rd-gate-platform.md        # v1.0 Platform 服务层规范（Slice 13–17）
 │   └── templates/
 │       └── task-spec.template.md             # 机器可解析的 TASK-SPEC 模板
 ├── examples/stm32-smps-dvt/                  # STM32 开关电源 DVT 真实业务案例
-├── scripts/build_demo_bundle.py              # 真实运行并导出 demo_bundle.json
+├── scripts/
+│   ├── build_demo_bundle.py                  # 真实运行并导出 demo_bundle.json
+│   ├── dev_up.sh                             # 探测/启动本地 PG、迁移与种子
+│   └── dev_down.sh                           # 停止 dev_up 启动的 Docker 数据库
+├── services/rd_gate/                         # v1.0 Platform 服务层
+│   ├── config.py                             # DSN 等环境配置
+│   ├── db/                                   # 手写幂等迁移、schema.sql
+│   └── seeds/                                # 版本化公开文档种子与 384 维哈希向量
 ├── src/spec_agent_harness/
 │   ├── domain/                               # 纯领域模型（零 IO）：spec.py、state_machine.py
 │   ├── gates/                                # scope_guard.py、runner.py
@@ -184,9 +224,10 @@ spec-agent-harness/
 ## 开发与验收
 
 ```bash
+uv sync --extra platform
 uv run ruff check .
 uv run ruff format --check .
-uv run mypy --strict src
+uv run mypy --strict src services
 uv run pytest
 
 # 前端（控制台）

@@ -27,19 +27,23 @@ Before editing any file, read in this order:
 Run and pass all applicable gates before committing a slice:
 
 ```bash
-# Python Core + Platform (once services/ exists, Slices 13–17)
+# Python Core + Platform (Slices 13–17)
+uv sync --extra platform
 uv run ruff check .
 uv run ruff format --check .
-uv run mypy --strict src
-# Include `services` once Slice 13 creates `services/rd_gate/`:
-# uv run mypy --strict src services
+uv run mypy --strict src services
 uv run pytest
+
+# Optional: real PostgreSQL smoke tests (skipped when unset)
+RD_GATE_TEST_DATABASE_URL=postgresql://127.0.0.1:5432/rd_gate_test uv run pytest tests/unit/test_rd_gate_schema.py
 
 # Static / dual-mode console (`web/`)
 cd web && npx tsc --noEmit && npm run build
 ```
 
-Finish each slice with one focused commit and confirm `git status` is clean with `.harness/` ignored.
+Local database setup: `bash scripts/dev_up.sh` (auto-detects Postgres.app/Homebrew or Docker Compose). Stop it with `bash scripts/dev_down.sh`.
+
+Finish each slice with one focused commit and confirm `git status` is clean with `.harness/` and `.env` ignored.
 
 ## 4. Subagent Delegation
 

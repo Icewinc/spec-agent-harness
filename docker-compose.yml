@@ -1,0 +1,22 @@
+# Local development database only: the port is bound to 127.0.0.1 and trust
+# authentication is enabled. Use PostgreSQL credentials / an API key for any
+# non-local deployment.
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${RD_GATE_POSTGRES_USER:-rd_gate}
+      POSTGRES_DB: ${RD_GATE_POSTGRES_DB:-rd_gate}
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports:
+      - "127.0.0.1:${RD_GATE_POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - rd_gate_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  rd_gate_pgdata:

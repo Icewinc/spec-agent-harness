@@ -9,6 +9,22 @@ jobs:
   python:
     name: Lint, type-check and test
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_DB: rd_gate_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      RD_GATE_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/rd_gate_test
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -19,7 +35,7 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --locked
+        run: uv sync --locked --extra platform
 
       - name: Ruff lint
         run: uv run ruff check .
@@ -28,7 +44,7 @@ jobs:
         run: uv run ruff format --check .
 
       - name: Mypy (strict)
-        run: uv run mypy --strict src
+        run: uv run mypy --strict src services
 
       - name: Pytest
         run: uv run pytest
