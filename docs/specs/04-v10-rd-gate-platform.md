@@ -153,19 +153,23 @@
   - `tests/unit/test_rd_gate_schema.py`
 - **验收标准**：`uv run ruff check . && uv run ruff format --check . && uv run mypy --strict src services && uv run pytest` 全绿；`docker compose config` 与 `bash -n scripts/dev_up.sh && bash -n scripts/dev_down.sh` 通过；设置 `RD_GATE_TEST_DATABASE_URL` 时真实 PG 建表与种子写入冒烟通过（未设置时干净 skip）。
 
-### Slice 14：版本隔离混合检索与参数化只读工具集
-- **目标**：实现 `services/rd_gate/retrieval/`（确定性 384 维哈希向量 + PG `pgvector`/关键词 RRF 混合检索 + 内存仓储测试后端）与 `services/rd_gate/tools/` 参数化只读工具集，强过滤 `(target_component, rev_version, effective_status='active')` 与强制页码锚点。
-- **规划范围（执行 Spec 逐文件展开）**：`services/rd_gate/retrieval/**`、`services/rd_gate/tools/**`、`tests/unit/test_rd_gate_retrieval.py`、`tests/unit/test_rd_gate_tools.py`。
-- **验收标准**：跨版本文档 0 泄露、缺页码锚点被过滤、RRF 混合召回与只读工具单测全绿。
+### Slice 14：版本隔离混合检索、双语术语扩展与参数化只读工具集
+- **目标**：
+  - 修正种子与向量基线：重写 `services/rd_gate/seeds/controlled_docs.json` 中 `superseded` 版本 chunk 为核验过的真实版本差异内容（无法核验差异的条目删掉重复 chunk 仅留元数据）；升级 `services/rd_gate/seeds/__init__.py` 的 `hash_embedding` 为同脚本切分（ASCII 词 + 3-gram，CJK 2-gram + 单字，禁止跨脚本粘连）并统一 `float32` 归一化精度以对齐 `pgvector float4`；新增极简版本化双语术语表 `services/rd_gate/seeds/terminology.json` 供关键词通道做确定性跨语言扩展（保持精简、不过度设计）；
+  - 实现 `services/rd_gate/retrieval/`（PG `pgvector` + 关键词 RRF 混合检索 + `float32` 内存测试后端），**强制 `INNER JOIN controlled_docs` 并以父表 `(target_component, rev_version, effective_status='active')` 为唯一过滤真源**（子表冗余列仅作索引辅助），强制返回 `(doc_id, rev_version, page_num, section_ref)`；
+  - 实现 `services/rd_gate/tools/` 参数化只读工具集。
+- **规划范围（执行 Spec 逐文件展开）**：`services/rd_gate/seeds/__init__.py`、`services/rd_gate/seeds/controlled_docs.json`、`services/rd_gate/seeds/terminology.json`、`services/rd_gate/retrieval/**`、`services/rd_gate/tools/**`、`tests/unit/test_rd_gate_schema.py`、`tests/unit/test_rd_gate_retrieval.py`、`tests/unit/test_rd_gate_tools.py`。
+- **验收标准**：跨版本文档 0 泄露、同名/同组件跨版本 chunk 余弦 `< 0.999`、篡改子表冗余列仍按父表严格拦截、中文核心术语与英文查询均可确定性召回、缺页码锚点被过滤、全量门禁全绿。
 
 ### Slice 15：ESP32 Panic 解析器、开关电源 DVT / 非标脏 BOM 容差硬规则与确定性三态门控
 - **目标**：实现 `services/rd_gate/domain/`（严格零外部 IO）：
   - ESP-IDF v4.x/v5.x 串口 Panic 解析器；
-  - 独立实现的开关电源 DVT 硬规则（配与 `examples/stm32-smps-dvt/` 的数值一致性测试）；
+  - 新增版本化阈值种子 `services/rd_gate/seeds/dvt_limits.json`（由外围加载后作为纯数据结构传入 `domain/`），独立实现开关电源 DVT 硬规则（配与 `examples/stm32-smps-dvt/` 的数值一致性测试）；
   - **非标脏 BOM 规范化提取与电气容差硬校验**（吸收 NPI 前道思路：从混乱 CSV/备注文本中确定性正则提取 MPN、封装、耐压/容差等关键参数；替代器件耐压低于原设计或 `safety` 安规件变更直接 `FALLBACK`，`key` 关键件白名单外变更 `NEEDS_REVIEW`）；
-  - 快通道匹配器与确定性三态门控。
-- **规划范围（执行 Spec 逐文件展开）**：`services/rd_gate/domain/**`、`tests/unit/test_esp32_panic_parser.py`、`tests/unit/test_rd_gate_rules.py`。
-- **验收标准**：覆盖 IDF v4/v5 Panic 正常与残缺日志、脏 BOM 备注抽取、死区/耐压/安规 BOM 降额 `FALLBACK`、关键件 BOM 与 DVT 预警 `NEEDS_REVIEW`、与 `examples/stm32-smps-dvt/` 规则数值一致性校验全绿。
+  - 快通道匹配器与确定性三态门控；
+  - 新增 `tests/unit/test_domain_purity.py`，复用 AST 扫描机械守卫 Core 与 Platform 两处 `domain/` 零外部 IO 红线。
+- **规划范围（执行 Spec 逐文件展开）**：`services/rd_gate/domain/**`、`services/rd_gate/seeds/dvt_limits.json`、`tests/unit/test_domain_purity.py`、`tests/unit/test_esp32_panic_parser.py`、`tests/unit/test_rd_gate_rules.py`。
+- **验收标准**：覆盖 IDF v4/v5 Panic 正常与残缺日志、脏 BOM 备注抽取、死区/耐压/安规 BOM 降额 `FALLBACK`、关键件 BOM 与 DVT 预警 `NEEDS_REVIEW`、与 `examples/stm32-smps-dvt/` 规则数值一致性校验及 `domain/` 零 IO AST 守卫全绿。
 
 ### Slice 16：显式状态机、FastAPI 持久化服务、SSE 断线续播、`ModelRouter` 与容器化
 - **目标**：实现 `services/rd_gate/workflows/`（状态机 + 单 worker 启动恢复 + `FOR UPDATE SKIP LOCKED`）、`services/rd_gate/llm/router.py`（含 `offline_deterministic` 模式与 JSON Schema 校验）、`services/rd_gate/api/app.py`（全部 5 个端点 + 可选 `X-API-Key` + CORS）、`Dockerfile` 并在 `docker-compose.yml` 补齐 `app` 服务。
