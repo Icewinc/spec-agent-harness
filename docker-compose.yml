@@ -1,6 +1,7 @@
-# Local development database only: the port is bound to 127.0.0.1 and trust
-# authentication is enabled. Use PostgreSQL credentials / an API key for any
-# non-local deployment.
+# Local development stack: PostgreSQL 16 with pgvector plus the FastAPI service.
+# Both services bind to 127.0.0.1. The database uses trust authentication and is
+# for local development only; any non-local deployment needs real credentials
+# and an API key.
 services:
   db:
     image: pgvector/pgvector:pg16
@@ -17,6 +18,21 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      RD_GATE_DATABASE_URL: postgresql://${RD_GATE_POSTGRES_USER:-rd_gate}@db:5432/${RD_GATE_POSTGRES_DB:-rd_gate}
+      RD_GATE_LLM_MODE: ${RD_GATE_LLM_MODE:-offline_deterministic}
+      RD_GATE_CORS_ORIGINS: ${RD_GATE_CORS_ORIGINS:-}
+      RD_GATE_API_KEY: ${RD_GATE_API_KEY:-}
+    ports:
+      - "127.0.0.1:${RD_GATE_API_PORT:-8000}:8000"
 
 volumes:
   rd_gate_pgdata:
