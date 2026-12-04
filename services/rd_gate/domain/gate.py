@@ -35,6 +35,7 @@ class GateInput(BaseModel):
     parse_incomplete: bool
     release_action: bool
     fast_path_available: bool = False
+    unknown_errata_codes: list[str] = Field(default_factory=list)
 
 
 class GateDecision(BaseModel):
@@ -62,6 +63,11 @@ def decide(gate_input: GateInput) -> GateDecision:
         fallback_reasons.append("no active controlled document for the target version")
     if not gate_input.has_page_anchors:
         fallback_reasons.append("no valid page anchor in the cited evidence")
+    for code in gate_input.unknown_errata_codes:
+        fallback_reasons.append(
+            f"errata code {code} is not in the controlled corpus, so no document "
+            f"can support a conclusion about it"
+        )
 
     if fallback_reasons:
         # A hard red line is a deterministic verdict, so the gate can answer

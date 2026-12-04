@@ -118,9 +118,9 @@ uv run harness export-ui --output runs_bundle.json
 
 `.harness/` 已被 `.gitignore` 忽略，不会进入版本库；所有打包文本在写出前都会做本机路径替换（`<REPO>` / `<HOME>`）与 ANSI 清理。
 
-## 本地一键启动（v1.0 Platform 数据库底座）
+## 本地一键启动（v1.0 Platform 服务）
 
-v1.0 在同仓新增 **Platform 服务层**（`services/rd_gate/`，FastAPI + PostgreSQL 16 + pgvector），当前切片先落地数据库底座：
+v1.0 在同仓新增 **Platform 服务层**（`services/rd_gate/`，FastAPI + PostgreSQL 16 + pgvector），提供开关电源 DVT 与 ESP32 固件崩溃的诊断与发版门禁：
 
 ```bash
 uv sync --extra platform
@@ -145,6 +145,49 @@ bash scripts/dev_down.sh
 ```bash
 RD_GATE_TEST_DATABASE_URL=postgresql://127.0.0.1:5432/rd_gate_test uv run pytest tests/unit/test_rd_gate_schema.py
 ```
+
+启动 API 服务（默认绑定 `127.0.0.1`）：
+
+```bash
+set -a; source .env; set +a
+uv run uvicorn services.rd_gate.api.app:app --host 127.0.0.1 --port 8000
+```
+
+| 端点 | 说明 |
+| --- | --- |
+| `GET /healthz` | 检查 FastAPI 与 PostgreSQL 连通性 |
+| `POST /api/v1/jobs` | 提交诊断任务；同 `idempotency_key` 同载荷幂等返回原任务，异载荷返回 `409` |
+| `GET /api/v1/jobs/{job_id}` | 任务状态、门控决策、人工复核态、结果与事件流 |
+| `GET /api/v1/jobs/{job_id}/events` | SSE 事件流，支持 `Last-Event-ID` / `after_event_id` 断线续播 |
+| `POST /api/v1/jobs/{job_id}/review` | 记录人工审签，可选写入 Golden Dataset；不覆写原始机器决策 |
+
+`RD_GATE_API_KEY` 非空时，写端点需要 `X-API-Key`；`RD_GATE_CORS_ORIGINS` 控制 CORS 白名单。
+`RD_GATE_LLM_MODE` 默认 `offline_deterministic`，无需任何外部模型凭据。
+
+### 离线对抗评测
+
+20 条对抗用例对比「无版本隔离 + 无硬规则」的 Baseline 与完整护栏：
+
+```bash
+uv run python -c "from services.rd_gate.evals import run_evaluation; r = run_evaluation(); print(r.model_dump_json(indent=2))"
+```
+
+| 指标 | 护栏 | Baseline |
+| --- | --- | --- |
+| 版本错配泄露率 | 0% | 100% |
+| 硬红线拦截率 | 100% | 0% |
+| 机械编造率 | 0% | 100% |
+| 页码溯源覆盖率 | 100% | — |
+
+### 控制台实时模式（可选）
+
+静态控制台始终可用，不依赖后端。如需连接本地 Platform API：
+
+```bash
+cd web && VITE_RD_GATE_API_BASE=http://127.0.0.1:8000 npm run dev
+```
+
+未配置该变量时页面不渲染实时面板，避免 GitHub Pages（HTTPS）请求本地 HTTP 接口触发混合内容限制。
 
 平台规范见 [`docs/specs/04-v10-rd-gate-platform.md`](docs/specs/04-v10-rd-gate-platform.md)。
 

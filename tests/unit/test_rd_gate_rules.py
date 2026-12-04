@@ -292,6 +292,60 @@ def test_standard_part_change_without_rating_drop_passes() -> None:
     assert hits == []
 
 
+def test_uncontrolled_errata_code_falls_back() -> None:
+    """A log naming an errata code the corpus does not hold must be blocked."""
+    from services.rd_gate.domain.gate import GateInput, decide
+
+    decision = decide(
+        GateInput(
+            rule_hits=[],
+            evidence_count=3,
+            has_page_anchors=True,
+            has_active_document=True,
+            parse_incomplete=False,
+            release_action=False,
+            unknown_errata_codes=["CPU-9.99"],
+        )
+    )
+
+    assert decision.decision is Decision.FALLBACK
+    assert any("CPU-9.99" in reason for reason in decision.reasons)
+
+
+def test_known_errata_code_does_not_fall_back() -> None:
+    from services.rd_gate.domain.gate import GateInput, decide
+
+    decision = decide(
+        GateInput(
+            rule_hits=[],
+            evidence_count=3,
+            has_page_anchors=True,
+            has_active_document=True,
+            parse_incomplete=False,
+            release_action=False,
+            unknown_errata_codes=[],
+        )
+    )
+
+    assert decision.decision is Decision.PASS
+
+
+def test_extract_errata_codes_from_log() -> None:
+    from services.rd_gate.domain.esp32_panic import extract_errata_codes
+
+    log = "Guru Meditation Error: Core 0 panic'ed (CPU-9.99). Exception was unhandled."
+
+    assert extract_errata_codes(log) == ["CPU-9.99"]
+
+
+def test_extract_errata_codes_ignores_register_names() -> None:
+    from services.rd_gate.domain.esp32_panic import extract_errata_codes
+
+    log = "PC : 0x400e14ed EXCCAUSE: 0x0000001d EXCVADDR: 0x00000000"
+
+    assert extract_errata_codes(log) == []
+
+
 def test_gate_falls_back_on_hard_hit() -> None:
     decision = decide(
         GateInput(

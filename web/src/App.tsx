@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Badge } from "./components/Badges";
+import { PlatformPanel } from "./components/PlatformPanel";
 import { RunDetail } from "./components/RunDetail";
 import { RunSelector } from "./components/RunSelector";
 import {
@@ -15,6 +16,10 @@ interface Notice {
   kind: "ok" | "error";
   text: string;
 }
+
+// Live mode stays off unless VITE_RD_GATE_API_BASE is configured explicitly, so
+// the GitHub Pages build never tries to reach a local HTTP API from HTTPS.
+const PLATFORM_API_BASE = (import.meta.env.VITE_RD_GATE_API_BASE ?? "").trim();
 
 const NOTICE_STYLES = {
   ok: "border-emerald-500/30 bg-emerald-500/10 text-emerald-200",
@@ -245,6 +250,10 @@ export default function App() {
                 generatedAt={bundle.generated_at}
                 source={source}
               />
+            ) : null}
+
+            {PLATFORM_API_BASE ? (
+              <PlatformPanel apiBase={PLATFORM_API_BASE} />
             ) : null}
           </>
         )}

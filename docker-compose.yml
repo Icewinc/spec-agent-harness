@@ -1,13 +1,19 @@
 # Local development stack: PostgreSQL 16 with pgvector plus the FastAPI service.
-# Both services bind to 127.0.0.1. The database uses trust authentication and is
-# for local development only; any non-local deployment needs real credentials
-# and an API key.
+# Both services bind to 127.0.0.1 and the database uses trust authentication, so
+# this file is for local development only. Any non-local deployment needs real
+# credentials and an API key.
+#
+# Required variables (no defaults, so a missing value fails loudly instead of
+# silently connecting somewhere unexpected):
+#   RD_GATE_POSTGRES_USER, RD_GATE_POSTGRES_DB
+# scripts/dev_up.sh copies .env.example to .env when it is missing, so a fresh
+# checkout only needs `bash scripts/dev_up.sh`.
 services:
   db:
     image: pgvector/pgvector:pg16
     environment:
-      POSTGRES_USER: ${RD_GATE_POSTGRES_USER:-rd_gate}
-      POSTGRES_DB: ${RD_GATE_POSTGRES_DB:-rd_gate}
+      POSTGRES_USER: ${RD_GATE_POSTGRES_USER:?set RD_GATE_POSTGRES_USER in .env}
+      POSTGRES_DB: ${RD_GATE_POSTGRES_DB:?set RD_GATE_POSTGRES_DB in .env}
       POSTGRES_HOST_AUTH_METHOD: trust
     ports:
       - "127.0.0.1:${RD_GATE_POSTGRES_PORT:-5432}:5432"
@@ -27,7 +33,7 @@ services:
       db:
         condition: service_healthy
     environment:
-      RD_GATE_DATABASE_URL: postgresql://${RD_GATE_POSTGRES_USER:-rd_gate}@db:5432/${RD_GATE_POSTGRES_DB:-rd_gate}
+      RD_GATE_DATABASE_URL: postgresql://${RD_GATE_POSTGRES_USER:?set RD_GATE_POSTGRES_USER in .env}@db:5432/${RD_GATE_POSTGRES_DB:?set RD_GATE_POSTGRES_DB in .env}
       RD_GATE_LLM_MODE: ${RD_GATE_LLM_MODE:-offline_deterministic}
       RD_GATE_CORS_ORIGINS: ${RD_GATE_CORS_ORIGINS:-}
       RD_GATE_API_KEY: ${RD_GATE_API_KEY:-}

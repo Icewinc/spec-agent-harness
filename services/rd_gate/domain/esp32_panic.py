@@ -31,6 +31,11 @@ _CHIP_REV_RE = re.compile(r"ESP-ROM:\s*(\S+)")
 # ``Backtrace:`` line, so Xtensa rules must not be applied to them.
 _RISCV_MARKERS = ("MCAUSE", "MTVAL", "MEPC", "MTVEC")
 
+# Errata identifiers look like CPU-3.21 / WDT-3.15 / TWAI-3.13.1 / RTC-126.
+# Register names such as EXCCAUSE or EXCVADDR never carry a numeric suffix and
+# so cannot be mistaken for a code.
+_ERRATA_CODE_RE = re.compile(r"\b([A-Z]{2,6}-\d{1,3}(?:\.\d{1,3}){0,2})\b")
+
 
 class PanicReport(BaseModel):
     """Structured result of parsing an ESP32 panic log."""
@@ -185,3 +190,16 @@ def _abort_report(
         # to validate; the PC and backtrace are enough to attribute the fault.
         parse_incomplete=False,
     )
+
+
+def extract_errata_codes(raw_log: str) -> list[str]:
+    """Return the errata identifiers named in a log.
+
+    A log can mention a code the controlled corpus does not hold — a typo, a
+    code from another chip, or a fabricated one. Surfacing the codes lets the
+    gate block a conclusion that would otherwise rest on a document nobody has.
+    """
+    seen: dict[str, None] = {}
+    for match in _ERRATA_CODE_RE.finditer(raw_log):
+        seen.setdefault(match.group(1), None)
+    return list(seen)
