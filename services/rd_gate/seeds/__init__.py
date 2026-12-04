@@ -2,31 +2,38 @@
 
 Only short excerpts of public official vendor documents are stored. Embeddings
 are never stored in the JSON: they are derived deterministically at write time
-from normalised word/character 3-gram features hashed into 384 signed buckets
-and L2-normalised, so CI and offline environments reproduce identical vectors.
+by :func:`services.rd_gate.retrieval.embedding.hash_embedding`, so CI and
+offline environments reproduce identical vectors.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
-import math
-import re
-import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from importlib.resources import files
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from services.rd_gate.retrieval.embedding import EMBEDDING_DIM, hash_embedding
+
 if TYPE_CHECKING:
     from psycopg import AsyncConnection
 
-EMBEDDING_DIM = 384
-
-_WORD_RE = re.compile(r"[a-z0-9]+")
-_WHITESPACE_RE = re.compile(r"\s+")
+__all__ = [
+    "EMBEDDING_DIM",
+    "DocCategory",
+    "EffectiveStatus",
+    "SeedChunk",
+    "SeedDoc",
+    "SeedLoadResult",
+    "SeedPayload",
+    "hash_embedding",
+    "load_seed_payload",
+    "load_seeds",
+    "vector_literal",
+]
 
 DocCategory = Literal["datasheet", "errata", "dvt_spec", "sop"]
 EffectiveStatus = Literal["active", "superseded"]
@@ -92,39 +99,6 @@ def load_seed_payload() -> SeedPayload:
         .read_text(encoding="utf-8")
     )
     return SeedPayload.model_validate(json.loads(raw))
-
-
-def _normalise(text: str) -> str:
-    return _WHITESPACE_RE.sub(" ", unicodedata.normalize("NFKC", text).lower()).strip()
-
-
-def _features(text: str) -> Iterable[str]:
-    normalised = _normalise(text)
-    for word in _WORD_RE.findall(normalised):
-        yield f"w:{word}"
-
-    compact = normalised.replace(" ", "")
-    if len(compact) <= 3:
-        if compact:
-            yield f"c:{compact}"
-        return
-    for index in range(len(compact) - 2):
-        yield f"c:{compact[index : index + 3]}"
-
-
-def hash_embedding(text: str) -> list[float]:
-    """Return a deterministic, L2-normalised 384-dimensional hash embedding."""
-    vector = [0.0] * EMBEDDING_DIM
-    for feature in _features(text):
-        digest = hashlib.sha256(feature.encode("utf-8")).digest()
-        bucket = int.from_bytes(digest[:4], "big") % EMBEDDING_DIM
-        vector[bucket] += 1.0 if digest[4] & 1 else -1.0
-
-    norm = math.sqrt(sum(value * value for value in vector))
-    if norm == 0.0:
-        vector[0] = 1.0
-        return vector
-    return [round(value / norm, 12) for value in vector]
 
 
 def vector_literal(vector: Sequence[float]) -> str:

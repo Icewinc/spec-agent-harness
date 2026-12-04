@@ -1,13 +1,13 @@
 {
   "docs": [
     {
-      "doc_id": "esp32-soc-errata-v3.0",
+      "doc_id": "esp32-soc-errata-v2.6",
       "target_component": "ESP32",
       "doc_category": "errata",
-      "rev_version": "v3.0",
+      "rev_version": "v2.6",
       "effective_status": "superseded",
       "source_url": "https://docs.espressif.com/projects/esp-chip-errata/en/latest/esp32/esp-chip-errata-en-master-esp32.pdf",
-      "license_note": "© Espressif Systems. Short excerpt from the public ESP32 Series SoC Errata v3.1 (official PDF); chip-revision applicability is taken from the official affected-revisions table. This v3.0 record is superseded by the v3.1 errata revision. Used for interoperability testing only."
+      "license_note": "© Espressif Systems. This v2.6 record is a superseded errata document revision (2023-02-02). Espressif does not publish per-version PDF archives, so its content is limited to version-difference facts verifiable from the Revision History table (physical page 32) of the current official PDF: the [CPU-3.21] entry did not exist before v2.7. No v2.6 errata body text is reproduced. Used for interoperability testing only."
     },
     {
       "doc_id": "esp32-soc-errata-v3.1",
@@ -16,7 +16,7 @@
       "rev_version": "v3.1",
       "effective_status": "active",
       "source_url": "https://docs.espressif.com/projects/esp-chip-errata/en/latest/esp32/esp-chip-errata-en-master-esp32.pdf",
-      "license_note": "© Espressif Systems. Short excerpt from the public ESP32 Series SoC Errata v3.1 (official PDF); chip-revision applicability is taken from the official affected-revisions table. Used for interoperability testing only."
+      "license_note": "© Espressif Systems. Short excerpts from the public ESP32 Series SoC Errata v3.1 (official PDF, 2026-10-21). rev_version denotes the errata document revision, not a chip revision. Used for interoperability testing only."
     },
     {
       "doc_id": "lm5146-datasheet-rev-star",
@@ -34,23 +34,23 @@
       "rev_version": "Rev A",
       "effective_status": "active",
       "source_url": "https://www.ti.com/lit/ds/symlink/lm5146.pdf",
-      "license_note": "© Texas Instruments Incorporated. Short excerpt from the public LM5146 datasheet (SNVSBV0A, Rev A, June 2021). Used for interoperability testing only."
+      "license_note": "© Texas Instruments Incorporated. Short excerpts from the public LM5146 datasheet (SNVSBV0A, Rev A, June 2021). Used for interoperability testing only."
     }
   ],
   "chunks": [
     {
-      "chunk_id": "esp32-errata-v3.0-wdt-3.15",
-      "doc_id": "esp32-soc-errata-v3.0",
-      "page_num": 23,
-      "section_ref": "3.19 [WDT-3.15] Description",
-      "content": "On ESP32 chip revision v3.0, when the following conditions are met at the same time, a live lock will occur, causing the CPUs to get stuck in the state of memory access and stop executing instructions."
+      "chunk_id": "esp32-errata-v2.6-no-cpu-3.21",
+      "doc_id": "esp32-soc-errata-v2.6",
+      "page_num": 32,
+      "section_ref": "4 Revision History (Table 4.1), v2.7 entry",
+      "content": "Section [CPU-3.21] When a CPU Is Interrupted While Accessing Five Specific Fifo Registers, Subsequent CPU Accesses Will Get Halted was added in errata document revision v2.7 on 2023-09-19. Errata document revision v2.6 (2023-02-02) therefore contains no CPU-3.21 entry."
     },
     {
-      "chunk_id": "esp32-errata-v3.0-cpu-3.21",
-      "doc_id": "esp32-soc-errata-v3.0",
-      "page_num": 15,
-      "section_ref": "3.7 [CPU-3.21] Description",
-      "content": "When the CPU attempts to read five FIFO registers 0x3FF40000 (UART0), 0x3FF50000 (UART1), 0x3FF6E000 (UART2), 0x3FF4F004 (I2S0), and 0x3FF6D004 (I2S1), and if an interrupt occurs, the read request will be interrupted. This will cause the bus bridge to be stuck in a state of waiting for the read request to end."
+      "chunk_id": "esp32-errata-v2.6-no-clk-3.22",
+      "doc_id": "esp32-soc-errata-v2.6",
+      "page_num": 32,
+      "section_ref": "4 Revision History (Table 4.1), v2.8 entry",
+      "content": "Section [CLK-3.22] ESP32 Cannot Be Used as the PHY Clock Source If Wi-fi and Ethernet Are Used at the Same Time was added in errata document revision v2.8 on 2024-07-29. Errata document revision v2.6 (2023-02-02) therefore contains no CLK-3.22 entry."
     },
     {
       "chunk_id": "esp32-errata-v3.1-wdt-3.15",

@@ -1,0 +1,15 @@
+{
+  "version": "1.0",
+  "entries": [
+    { "english": "dead-time", "chinese": "死区时间" },
+    { "english": "ripple", "chinese": "纹波" },
+    { "english": "input voltage", "chinese": "耐压" },
+    { "english": "absolute maximum ratings", "chinese": "绝对最大额定值" },
+    { "english": "errata", "chinese": "勘误" },
+    { "english": "watchdog", "chinese": "看门狗" },
+    { "english": "live lock", "chinese": "活锁" },
+    { "english": "reference", "chinese": "基准电压" },
+    { "english": "leakage current", "chinese": "漏电流" },
+    { "english": "efficiency", "chinese": "效率" }
+  ]
+}
