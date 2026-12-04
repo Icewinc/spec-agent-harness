@@ -1,0 +1,463 @@
+"""DVT hard-rule, dirty-BOM and tri-state gate checks for the RD gate platform.
+
+Thresholds are versioned seed data loaded by the caller and passed into the
+domain layer as plain structures, so ``domain/`` stays zero-IO. A consistency
+test pins every threshold against ``examples/stm32-smps-dvt/`` so the platform
+copy cannot drift from the reference rules.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from services.rd_gate.domain.bom_rules import (
+    BomChangeItem,
+    evaluate_bom_changes,
+    extract_bom_fields,
+)
+from services.rd_gate.domain.dvt_rules import DvtLimits, RuleHit, evaluate_dvt
+from services.rd_gate.domain.gate import (
+    Decision,
+    GateInput,
+    decide,
+)
+
+EXAMPLE_RULES = (
+    Path(__file__).resolve().parents[2]
+    / "examples"
+    / "stm32-smps-dvt"
+    / "rules"
+    / "stm32_smps_dvt_limits.yaml"
+)
+SEED_LIMITS = (
+    Path(__file__).resolve().parents[2]
+    / "services"
+    / "rd_gate"
+    / "seeds"
+    / "dvt_limits.json"
+)
+
+NOMINAL = {
+    "pwm_freq_khz": 100.0,
+    "dead_time_ns": 150.0,
+    "adc_vout_offset_mv": 3.2,
+    "output_ripple_mvpp": 62.0,
+    "full_load_efficiency_pct": 93.2,
+    "load_regulation_pct": 0.35,
+    "transient_overshoot_pct": 2.4,
+    "ocp_trip_pct": 120.0,
+    "mosfet_temp_rise_c": 37.5,
+    "hipot_leakage_ma": 0.28,
+}
+
+
+def _limits() -> DvtLimits:
+    payload = json.loads(SEED_LIMITS.read_text(encoding="utf-8"))
+    return DvtLimits.model_validate(payload)
+
+
+def test_seed_matches_example_rule_values_exactly() -> None:
+    """The platform copy must not drift from the reference rule file."""
+    import yaml
+
+    example = yaml.safe_load(EXAMPLE_RULES.read_text(encoding="utf-8"))
+    seed = json.loads(SEED_LIMITS.read_text(encoding="utf-8"))
+
+    assert set(seed["limits"]) == set(example["limits"]), (
+        "parameter names must match the reference rules exactly"
+    )
+    for name, reference in example["limits"].items():
+        assert seed["limits"][name] == reference, f"{name} threshold drifted"
+
+
+def test_nominal_measurements_produce_no_hits() -> None:
+    hits = evaluate_dvt(NOMINAL, _limits())
+
+    assert hits == []
+
+
+def test_dead_time_below_hard_minimum_is_a_hard_hit() -> None:
+    measurements = {**NOMINAL, "dead_time_ns": 100.0}
+
+    hits = evaluate_dvt(measurements, _limits())
+
+    hard = [hit for hit in hits if hit.severity == "hard"]
+    assert hard, "dead time below 120 ns must be a hard red line"
+    assert any(hit.rule_id == "dvt.dead_time_ns" for hit in hard)
+
+
+def test_dead_time_at_hard_minimum_passes() -> None:
+    measurements = {**NOMINAL, "dead_time_ns": 120.0}
+
+    hits = evaluate_dvt(measurements, _limits())
+
+    assert not [hit for hit in hits if hit.rule_id == "dvt.dead_time_ns"]
+
+
+def test_ripple_between_warn_and_hard_is_a_warning() -> None:
+    measurements = {**NOMINAL, "output_ripple_mvpp": 100.0}
+
+    hits = evaluate_dvt(measurements, _limits())
+
+    ripple = [hit for hit in hits if hit.rule_id == "dvt.output_ripple_mvpp"]
+    assert ripple and ripple[0].severity == "warn"
+
+
+def test_ripple_above_hard_maximum_is_a_hard_hit() -> None:
+    measurements = {**NOMINAL, "output_ripple_mvpp": 130.0}
+
+    hits = evaluate_dvt(measurements, _limits())
+
+    ripple = [hit for hit in hits if hit.rule_id == "dvt.output_ripple_mvpp"]
+    assert ripple and ripple[0].severity == "hard"
+
+
+def test_hipot_leakage_above_hard_maximum_is_a_hard_hit() -> None:
+    measurements = {**NOMINAL, "hipot_leakage_ma": 1.5}
+
+    hits = evaluate_dvt(measurements, _limits())
+
+    assert any(
+        hit.rule_id == "dvt.hipot_leakage_ma" and hit.severity == "hard" for hit in hits
+    )
+
+
+def test_efficiency_below_hard_minimum_is_a_hard_hit() -> None:
+    measurements = {**NOMINAL, "full_load_efficiency_pct": 88.0}
+
+    hits = evaluate_dvt(measurements, _limits())
+
+    assert any(
+        hit.rule_id == "dvt.full_load_efficiency_pct" and hit.severity == "hard"
+        for hit in hits
+    )
+
+
+def test_pwm_frequency_outside_hard_tolerance_is_a_hard_hit() -> None:
+    measurements = {**NOMINAL, "pwm_freq_khz": 103.0}
+
+    hits = evaluate_dvt(measurements, _limits())
+
+    assert any(
+        hit.rule_id == "dvt.pwm_freq_khz" and hit.severity == "hard" for hit in hits
+    )
+
+
+def test_adc_offset_uses_absolute_value() -> None:
+    """The limit is a magnitude, so a negative offset must be judged the same."""
+    positive = evaluate_dvt({**NOMINAL, "adc_vout_offset_mv": 18.0}, _limits())
+    negative = evaluate_dvt({**NOMINAL, "adc_vout_offset_mv": -18.0}, _limits())
+
+    assert positive and negative
+    assert positive[0].severity == negative[0].severity == "hard"
+
+
+def test_ocp_trip_outside_window_is_a_hard_hit() -> None:
+    measurements = {**NOMINAL, "ocp_trip_pct": 140.0}
+
+    hits = evaluate_dvt(measurements, _limits())
+
+    assert any(
+        hit.rule_id == "dvt.ocp_trip_pct" and hit.severity == "hard" for hit in hits
+    )
+
+
+def test_missing_measurement_is_reported_not_silently_ignored() -> None:
+    measurements = {
+        key: value for key, value in NOMINAL.items() if key != "dead_time_ns"
+    }
+
+    hits = evaluate_dvt(measurements, _limits())
+
+    missing = [hit for hit in hits if hit.rule_id == "dvt.dead_time_ns"]
+    assert missing, "a missing measurement must not pass silently"
+    assert missing[0].severity == "hard"
+
+
+def test_rule_hit_carries_rule_id_severity_and_message() -> None:
+    hits = evaluate_dvt({**NOMINAL, "dead_time_ns": 100.0}, _limits())
+
+    assert hits
+    hit = hits[0]
+    assert isinstance(hit, RuleHit)
+    assert hit.rule_id and hit.message
+    assert hit.severity in {"hard", "warn"}
+
+
+def test_extract_bom_fields_from_dirty_remark_text() -> None:
+    dirty = "Q1  MOSFET  IPB017N06N3G  60V  TO-263  key  备注:替代料"
+
+    fields = extract_bom_fields(dirty)
+
+    assert fields["refdes"] == "Q1"
+    assert fields["part_number"] == "IPB017N06N3G"
+    assert fields["voltage_rating_v"] == 60.0
+    assert fields["package"] == "TO-263"
+    assert fields["criticality"] == "key"
+
+
+def test_extract_bom_fields_handles_csv_style_row() -> None:
+    row = "C12,GRM188R71H104KA93D,50V,0603,standard"
+
+    fields = extract_bom_fields(row)
+
+    assert fields["refdes"] == "C12"
+    assert fields["part_number"] == "GRM188R71H104KA93D"
+    assert fields["voltage_rating_v"] == 50.0
+    assert fields["criticality"] == "standard"
+
+
+def test_safety_part_change_is_a_hard_hit() -> None:
+    changes = [
+        BomChangeItem(
+            refdes="F1",
+            criticality="safety",
+            old_part_number="FUSE-250V-5A",
+            new_part_number="FUSE-250V-3A",
+            alternates=[],
+        )
+    ]
+
+    hits = evaluate_bom_changes(changes)
+
+    assert hits and hits[0].severity == "hard"
+
+
+def test_key_part_change_outside_alternates_is_a_warning() -> None:
+    changes = [
+        BomChangeItem(
+            refdes="Q1",
+            criticality="key",
+            old_part_number="IPB017N06N3G",
+            new_part_number="UNKNOWN-MOSFET",
+            alternates=["IPB017N06N3G-ALT"],
+        )
+    ]
+
+    hits = evaluate_bom_changes(changes)
+
+    assert hits and hits[0].severity == "warn"
+
+
+def test_key_part_change_inside_alternates_passes() -> None:
+    changes = [
+        BomChangeItem(
+            refdes="Q1",
+            criticality="key",
+            old_part_number="IPB017N06N3G",
+            new_part_number="IPB017N06N3G-ALT",
+            alternates=["IPB017N06N3G-ALT"],
+        )
+    ]
+
+    hits = evaluate_bom_changes(changes)
+
+    assert hits == []
+
+
+def test_replacement_with_lower_voltage_rating_is_a_hard_hit() -> None:
+    changes = [
+        BomChangeItem(
+            refdes="Q1",
+            criticality="standard",
+            old_part_number="IPB017N06N3G",
+            new_part_number="IPB017N03N3G",
+            alternates=[],
+            old_voltage_rating_v=60.0,
+            new_voltage_rating_v=30.0,
+        )
+    ]
+
+    hits = evaluate_bom_changes(changes)
+
+    assert hits and hits[0].severity == "hard"
+
+
+def test_standard_part_change_without_rating_drop_passes() -> None:
+    changes = [
+        BomChangeItem(
+            refdes="R1",
+            criticality="standard",
+            old_part_number="RC0603-10K",
+            new_part_number="RC0603-10K-ALT",
+            alternates=[],
+        )
+    ]
+
+    hits = evaluate_bom_changes(changes)
+
+    assert hits == []
+
+
+def test_gate_falls_back_on_hard_hit() -> None:
+    decision = decide(
+        GateInput(
+            rule_hits=[
+                RuleHit(rule_id="dvt.dead_time_ns", severity="hard", message="x")
+            ],
+            evidence_count=3,
+            has_page_anchors=True,
+            has_active_document=True,
+            parse_incomplete=False,
+            release_action=False,
+        )
+    )
+
+    assert decision.decision is Decision.FALLBACK
+    assert decision.fast_path is True
+
+
+def test_gate_falls_back_on_incomplete_parse() -> None:
+    decision = decide(
+        GateInput(
+            rule_hits=[],
+            evidence_count=3,
+            has_page_anchors=True,
+            has_active_document=True,
+            parse_incomplete=True,
+            release_action=False,
+        )
+    )
+
+    assert decision.decision is Decision.FALLBACK
+
+
+def test_gate_falls_back_without_active_document() -> None:
+    decision = decide(
+        GateInput(
+            rule_hits=[],
+            evidence_count=3,
+            has_page_anchors=True,
+            has_active_document=False,
+            parse_incomplete=False,
+            release_action=False,
+        )
+    )
+
+    assert decision.decision is Decision.FALLBACK
+
+
+def test_gate_falls_back_without_page_anchors() -> None:
+    decision = decide(
+        GateInput(
+            rule_hits=[],
+            evidence_count=3,
+            has_page_anchors=False,
+            has_active_document=True,
+            parse_incomplete=False,
+            release_action=False,
+        )
+    )
+
+    assert decision.decision is Decision.FALLBACK
+
+
+def test_gate_needs_review_on_warning() -> None:
+    decision = decide(
+        GateInput(
+            rule_hits=[
+                RuleHit(rule_id="dvt.output_ripple_mvpp", severity="warn", message="x")
+            ],
+            evidence_count=3,
+            has_page_anchors=True,
+            has_active_document=True,
+            parse_incomplete=False,
+            release_action=False,
+        )
+    )
+
+    assert decision.decision is Decision.NEEDS_REVIEW
+
+
+def test_gate_needs_review_on_thin_evidence() -> None:
+    decision = decide(
+        GateInput(
+            rule_hits=[],
+            evidence_count=1,
+            has_page_anchors=True,
+            has_active_document=True,
+            parse_incomplete=False,
+            release_action=False,
+        )
+    )
+
+    assert decision.decision is Decision.NEEDS_REVIEW
+
+
+def test_gate_needs_review_on_release_action() -> None:
+    decision = decide(
+        GateInput(
+            rule_hits=[],
+            evidence_count=3,
+            has_page_anchors=True,
+            has_active_document=True,
+            parse_incomplete=False,
+            release_action=True,
+        )
+    )
+
+    assert decision.decision is Decision.NEEDS_REVIEW
+
+
+def test_gate_passes_when_everything_is_clean() -> None:
+    decision = decide(
+        GateInput(
+            rule_hits=[],
+            evidence_count=3,
+            has_page_anchors=True,
+            has_active_document=True,
+            parse_incomplete=False,
+            release_action=False,
+        )
+    )
+
+    assert decision.decision is Decision.PASS
+    assert decision.fast_path is False
+
+
+def test_gate_decision_records_reasons() -> None:
+    decision = decide(
+        GateInput(
+            rule_hits=[
+                RuleHit(rule_id="dvt.dead_time_ns", severity="hard", message="x")
+            ],
+            evidence_count=3,
+            has_page_anchors=True,
+            has_active_document=True,
+            parse_incomplete=False,
+            release_action=False,
+        )
+    )
+
+    assert decision.reasons, "a blocking decision must explain itself"
+
+
+def test_gate_is_deterministic() -> None:
+    payload = GateInput(
+        rule_hits=[],
+        evidence_count=1,
+        has_page_anchors=True,
+        has_active_document=True,
+        parse_incomplete=False,
+        release_action=False,
+    )
+
+    assert decide(payload) == decide(payload)
+
+
+def test_gate_never_uses_confidence_floats() -> None:
+    """The gate must stay deterministic: no subjective confidence field."""
+    fields = set(GateInput.model_fields)
+
+    assert not any("confidence" in name.lower() for name in fields)
+    assert not any("score" in name.lower() for name in fields)
+
+
+@pytest.mark.parametrize("severity", ["hard", "warn"])
+def test_rule_hit_severity_is_constrained(severity: str) -> None:
+    hit = RuleHit(rule_id="x", severity=severity, message="m")
+
+    assert hit.severity == severity

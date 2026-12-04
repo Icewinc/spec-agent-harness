@@ -1,0 +1,71 @@
+{
+  "spec_rev": "STM32-SMPS-24V300W-DVT-1.0",
+  "source": "examples/stm32-smps-dvt/rules/stm32_smps_dvt_limits.yaml",
+  "product": {
+    "model": "STM32-SMPS-24V300W",
+    "controller": "STM32G474 HRTIM",
+    "rated_output_v": 24.0,
+    "rated_power_w": 300.0,
+    "stage": "DVT",
+    "schema_version": "1.0"
+  },
+  "limits": {
+    "pwm_freq_khz": {
+      "target": 100.0,
+      "warn_tolerance": 1.0,
+      "hard_tolerance": 1.5,
+      "unit": "kHz",
+      "description": "STM32 HRTIM switching frequency window around 100.0 kHz"
+    },
+    "dead_time_ns": {
+      "hard_min": 120.0,
+      "unit": "ns",
+      "safety_critical": true,
+      "description": "Half/full-bridge dead time (anti-shoot-through hard redline >= 120 ns)"
+    },
+    "adc_vout_offset_mv": {
+      "hard_max": 15.0,
+      "unit": "mV",
+      "description": "STM32 ADC output voltage sampling zero offset magnitude"
+    },
+    "output_ripple_mvpp": {
+      "warn_max": 95.0,
+      "hard_max": 120.0,
+      "unit": "mVpp",
+      "description": "Full-load output voltage ripple peak-to-peak"
+    },
+    "full_load_efficiency_pct": {
+      "warn_min": 91.0,
+      "hard_min": 89.0,
+      "unit": "%",
+      "description": "Full-load power conversion efficiency"
+    },
+    "load_regulation_pct": {
+      "hard_max": 1.0,
+      "unit": "%",
+      "description": "Output load regulation from 10% to 100% rated load"
+    },
+    "transient_overshoot_pct": {
+      "hard_max": 5.0,
+      "unit": "%",
+      "description": "50% to 100% load-step transient overshoot"
+    },
+    "ocp_trip_pct": {
+      "hard_min": 110.0,
+      "hard_max": 130.0,
+      "unit": "% rated current",
+      "description": "Over-current protection trip threshold window"
+    },
+    "mosfet_temp_rise_c": {
+      "hard_max": 55.0,
+      "unit": "degC",
+      "description": "Full-load steady-state MOSFET temperature rise"
+    },
+    "hipot_leakage_ma": {
+      "hard_max": 1.0,
+      "unit": "mA",
+      "safety_critical": true,
+      "description": "Hi-pot dielectric insulation leakage current (safety hard redline <= 1.0 mA)"
+    }
+  }
+}
