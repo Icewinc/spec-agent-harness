@@ -13,10 +13,15 @@ from pathlib import Path
 
 import pytest
 
+from services.rd_gate.domain.assess import assess_inputs
 from services.rd_gate.domain.bom_rules import (
     BomChangeItem,
     evaluate_bom_changes,
     extract_bom_fields,
+    extract_candidate_part_numbers,
+    has_change_intent,
+    parse_bom_note,
+    parse_bom_notes,
 )
 from services.rd_gate.domain.dvt_rules import DvtLimits, RuleHit, evaluate_dvt
 from services.rd_gate.domain.gate import (
@@ -535,3 +540,102 @@ def test_rule_hit_severity_is_constrained(severity: str) -> None:
     hit = RuleHit(rule_id="x", severity=severity, message="m")
 
     assert hit.severity == severity
+
+
+def test_parse_bom_note_extracts_voltage_downgrade_deterministically() -> None:
+    note = "Q1 原 IPB017N06N3G 换成 IPB017N03N3G，60V→30V"
+
+    assert extract_candidate_part_numbers(note) == ["IPB017N06N3G", "IPB017N03N3G"]
+    assert has_change_intent(note) is True
+
+    item = parse_bom_note(note)
+
+    assert item is not None
+    assert item.refdes == "Q1"
+    assert item.old_part_number == "IPB017N06N3G"
+    assert item.new_part_number == "IPB017N03N3G"
+    assert item.old_voltage_rating_v == 60.0
+    assert item.new_voltage_rating_v == 30.0
+    hits = evaluate_bom_changes([item])
+    assert any(
+        h.rule_id == "bom.voltage_rating_downgraded" and h.severity == "hard"
+        for h in hits
+    )
+
+
+def test_parse_bom_note_extracts_safety_criticality_without_false_voltage() -> None:
+    note = "F1 安规件 FUSE-250V-5A 替换为 FUSE-250V-3A"
+
+    item = parse_bom_note(note)
+
+    assert item is not None
+    assert item.refdes == "F1"
+    assert item.criticality == "safety"
+    assert item.old_part_number == "FUSE-250V-5A"
+    assert item.new_part_number == "FUSE-250V-3A"
+    assert item.old_voltage_rating_v is None
+    assert item.new_voltage_rating_v is None
+    hits = evaluate_bom_changes([item])
+    assert any(
+        h.rule_id == "bom.safety_part_changed" and h.severity == "hard" for h in hits
+    )
+
+
+def test_parse_bom_note_extracts_tolerance_and_english_replace() -> None:
+    note = "R12 key RC0603FR-0710KL replaced by RC0603JR-0710KL, ±1% -> ±5%"
+
+    item = parse_bom_note(note)
+
+    assert item is not None
+    assert item.refdes == "R12"
+    assert item.criticality == "key"
+    assert item.old_tolerance_pct == 1.0
+    assert item.new_tolerance_pct == 5.0
+    hits = evaluate_bom_changes([item])
+    assert any(
+        h.rule_id == "bom.tolerance_loosened" and h.severity == "hard" for h in hits
+    )
+
+
+def test_parse_bom_notes_never_guesses_ambiguous_or_incomplete_notes() -> None:
+    notes = [
+        "Q1 原 IPB017N06N3G 换成 IPB017N03N3G，60V",  # single voltage -> leave None
+        "Q2 replaced by IPB017N03N3G",  # missing old part number -> unresolved
+        "C1 GRM188R71H104KA93D GRM188R71E104KA01D",  # no change intent -> unresolved
+    ]
+
+    result = parse_bom_notes(notes)
+
+    assert len(result.changes) == 1
+    assert result.changes[0].old_voltage_rating_v is None
+    assert result.changes[0].new_voltage_rating_v is None
+    assert result.unresolved_indices == [1, 2]
+
+
+def test_assess_inputs_merges_bom_notes_and_flags_unresolved_offline() -> None:
+    payload = {
+        "measurements": NOMINAL,
+        "spec_rev": "Rev A",
+        "bom_notes": [
+            "Q1 原 IPB017N06N3G 换成 IPB017N03N3G，60V→30V",
+            "请确认功率管替代方案",
+        ],
+    }
+
+    assessment = assess_inputs("smps_dvt_release", payload, _limits())
+
+    assert assessment.parse_incomplete is True
+    assert any(
+        hit.rule_id == "bom.voltage_rating_downgraded" for hit in assessment.rule_hits
+    )
+    decision = decide(
+        GateInput(
+            rule_hits=assessment.rule_hits,
+            evidence_count=3,
+            has_page_anchors=True,
+            has_active_document=True,
+            parse_incomplete=assessment.parse_incomplete,
+            release_action=True,
+        )
+    )
+    assert decision.decision is Decision.FALLBACK

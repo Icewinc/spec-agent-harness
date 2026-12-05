@@ -14,7 +14,11 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from services.rd_gate.domain.bom_rules import BomChangeItem, evaluate_bom_changes
+from services.rd_gate.domain.bom_rules import (
+    BomChangeItem,
+    evaluate_bom_changes,
+    parse_bom_notes,
+)
 from services.rd_gate.domain.dvt_rules import DvtLimits, RuleHit, evaluate_dvt
 from services.rd_gate.domain.esp32_panic import PanicReport, parse_panic
 
@@ -57,15 +61,35 @@ def assess_inputs(
         )
 
     rule_hits: list[RuleHit] = []
+    parse_incomplete = False
     measurements = input_payload.get("measurements", {})
     rule_hits.extend(
         evaluate_dvt(measurements if isinstance(measurements, dict) else {}, limits)
     )
+
+    changes: list[BomChangeItem] = []
     bom_diff = input_payload.get("bom_diff", [])
     if isinstance(bom_diff, list):
-        rule_hits.extend(
-            evaluate_bom_changes(
-                [BomChangeItem.model_validate(item) for item in bom_diff]
-            )
-        )
-    return Assessment(rule_hits=rule_hits, query_text=DEFAULT_DVT_QUERY)
+        changes.extend(BomChangeItem.model_validate(item) for item in bom_diff)
+
+    bom_notes = input_payload.get("bom_notes")
+    if bom_notes is not None:
+        if not isinstance(bom_notes, list):
+            parse_incomplete = True
+        elif bom_notes:
+            string_notes = [note for note in bom_notes if isinstance(note, str)]
+            if len(string_notes) != len(bom_notes):
+                parse_incomplete = True
+            note_result = parse_bom_notes(string_notes)
+            changes.extend(note_result.changes)
+            if note_result.unresolved_indices:
+                parse_incomplete = True
+
+    if changes:
+        rule_hits.extend(evaluate_bom_changes(changes))
+
+    return Assessment(
+        rule_hits=rule_hits,
+        parse_incomplete=parse_incomplete,
+        query_text=DEFAULT_DVT_QUERY,
+    )

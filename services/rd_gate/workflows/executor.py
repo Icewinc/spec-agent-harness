@@ -12,20 +12,32 @@ offline evaluation uses, so the two paths cannot diverge.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from psycopg import AsyncConnection
 
-from services.rd_gate.api.repository import JobRepository
 from services.rd_gate.domain.assess import assess_inputs
 from services.rd_gate.domain.esp32_panic import extract_errata_codes
 from services.rd_gate.domain.gate import GateInput, decide
-from services.rd_gate.llm.router import ModelRouter, load_settings
+from services.rd_gate.llm.router import (
+    LIVE_MODE,
+    OFFLINE_MODE,
+    OPENAI_MODE,
+    Citation,
+    ModelRouter,
+    load_settings,
+)
 from services.rd_gate.retrieval.embedding import Embedder, get_embedder
 from services.rd_gate.retrieval.repository import ChunkRecord, DocumentRecord
 from services.rd_gate.retrieval.search import RankedChunk, SearchQuery, search_chunks
 from services.rd_gate.seeds.dvt import load_dvt_limits
+from services.rd_gate.tools.readonly import ReadOnlyTools
+from services.rd_gate.workflows.bom_extract import extract_bom_notes
 from services.rd_gate.workflows.state_machine import JobState, transition
+from services.rd_gate.workflows.synthesis import run_synthesis
+
+if TYPE_CHECKING:
+    from services.rd_gate.api.repository import JobRepository
 
 
 def _parse_vector_text(text: str) -> list[float]:
@@ -162,10 +174,15 @@ class JobExecutor:
     """Runs diagnosis jobs through the state machine with persisted events."""
 
     def __init__(
-        self, repository: JobRepository, *, embedder: Embedder | None = None
+        self,
+        repository: JobRepository,
+        *,
+        embedder: Embedder | None = None,
+        router: ModelRouter | None = None,
     ) -> None:
         self._repository = repository
         self._embedder = embedder if embedder is not None else get_embedder()
+        self._router = router
 
     async def run_job(
         self,
@@ -210,7 +227,42 @@ class JobExecutor:
             payload={"state": state.value},
         )
 
-        assessment = assess_inputs(job_type, input_payload, load_dvt_limits())
+        router = (
+            self._router if self._router is not None else ModelRouter(load_settings())
+        )
+        assess_payload = dict(input_payload)
+        bom_degraded = False
+        bom_llm_invoked = False
+
+        if job_type == "smps_dvt_release" and "bom_notes" in input_payload:
+            raw_notes = input_payload.get("bom_notes")
+            if isinstance(raw_notes, list) and raw_notes:
+                bom_outcome = extract_bom_notes(raw_notes, router=router)
+                bom_degraded = bom_outcome.degraded
+                bom_llm_invoked = any(
+                    ev.extractor == "llm" for ev in bom_outcome.events
+                )
+                for ev in bom_outcome.events:
+                    await self._repository.append_event(
+                        conn,
+                        job_id=job_id,
+                        step_name="PARSE_INPUT",
+                        event_type="tool_called",
+                        payload=ev.model_dump(),
+                    )
+                existing_diff = assess_payload.get("bom_diff")
+                merged_diff: list[Any] = (
+                    list(existing_diff) if isinstance(existing_diff, list) else []
+                )
+                merged_diff.extend(item.model_dump() for item in bom_outcome.changes)
+                assess_payload["bom_diff"] = merged_diff
+                assess_payload["bom_notes"] = [
+                    raw_notes[idx] for idx in bom_outcome.unresolved_indices
+                ]
+            elif raw_notes is not None and not isinstance(raw_notes, list):
+                bom_degraded = True
+
+        assessment = assess_inputs(job_type, assess_payload, load_dvt_limits())
         rule_hits = assessment.rule_hits
         parse_incomplete = assessment.parse_incomplete
 
@@ -257,16 +309,26 @@ class JobExecutor:
 
         hard_hits = [hit for hit in rule_hits if hit.severity == "hard"]
         fast_path = bool(hard_hits)
+        skip_llm_flow = (
+            fast_path
+            or bom_degraded
+            or (job_type == "smps_dvt_release" and parse_incomplete)
+        )
 
         evidence: list[RankedChunk] = []
         has_active_document = True
-        synthesis_mode = "offline_deterministic"
-        synthesis_degraded = False
+        synthesis_mode = (
+            LIVE_MODE
+            if (router.settings.mode == OPENAI_MODE and bom_llm_invoked)
+            else OFFLINE_MODE
+        )
+        synthesis_degraded = bom_degraded
         synthesis_findings: list[str] = []
+        synthesis_citations: list[Citation] = []
 
-        if fast_path:
-            # A known hard red line is a deterministic verdict, so retrieval and
-            # synthesis are skipped and the job jumps straight to GATE_DECIDE.
+        if skip_llm_flow:
+            # A deterministic hard red line or failed BOM extraction can jump
+            # straight to GATE_DECIDE without invoking retrieval or synthesis.
             state = transition(state, JobState.GATE_DECIDE)
             await self._repository.update_state(conn, job_id=job_id, state=state)
             await self._repository.append_event(
@@ -274,7 +336,7 @@ class JobExecutor:
                 job_id=job_id,
                 step_name="GATE_DECIDE",
                 event_type="state_changed",
-                payload={"state": state.value, "fast_path": True},
+                payload={"state": state.value, "fast_path": fast_path},
             )
         else:
             state = transition(state, JobState.DOC_RETRIEVE)
@@ -282,8 +344,22 @@ class JobExecutor:
             repository = _DatabaseChunkRepository(
                 conn, embedder_id=self._embedder.embed_id
             )
-            evidence = await self._search(
-                repository, target_component, rev_version, query_text
+            candidates = await repository.fetch_candidates(
+                target_component=target_component, rev_version=rev_version
+            )
+            snapshot = _CandidateSnapshot(candidates)
+            evidence = (
+                search_chunks(
+                    snapshot,
+                    SearchQuery(
+                        target_component=target_component,
+                        rev_version=rev_version,
+                        text=query_text,
+                    ),
+                    embedder=self._embedder,
+                )
+                if candidates
+                else []
             )
             has_active_document = bool(
                 await repository.active_revisions(target_component=target_component)
@@ -298,15 +374,33 @@ class JobExecutor:
 
             state = transition(state, JobState.SYNTHESIZE)
             await self._repository.update_state(conn, job_id=job_id, state=state)
-            router = ModelRouter(load_settings())
-            synthesis = router.synthesize(
+            ro_tools = ReadOnlyTools(
+                repository=snapshot,
+                job_history=[],
+                embedder=self._embedder,
+            )
+            outcome = run_synthesis(
+                router=router,
+                tools=ro_tools,
+                target_component=target_component,
+                rev_version=rev_version,
                 question=query_text,
-                evidence=[item.content for item in evidence],
+                evidence=evidence,
                 rule_hits=[hit.rule_id for hit in rule_hits],
             )
+            for tool_event in outcome.tool_events:
+                await self._repository.append_event(
+                    conn,
+                    job_id=job_id,
+                    step_name="SYNTHESIZE",
+                    event_type="tool_called",
+                    payload=tool_event,
+                )
+            synthesis = outcome.result
             synthesis_mode = synthesis.mode
-            synthesis_degraded = synthesis.degraded
+            synthesis_degraded = bom_degraded or synthesis.degraded
             synthesis_findings = synthesis.findings
+            synthesis_citations = synthesis.citations
             await self._repository.append_event(
                 conn,
                 job_id=job_id,
@@ -346,10 +440,10 @@ class JobExecutor:
 
         findings = [hit.message for hit in rule_hits]
         findings.extend(synthesis_findings)
-        result_payload = {
-            "decision": decision.decision.value,
-            "findings": findings,
-            "citations": [
+        citations_payload = (
+            [item.model_dump() for item in synthesis_citations]
+            if synthesis_citations and not synthesis_degraded
+            else [
                 {
                     "doc_id": item.doc_id,
                     "rev_version": item.rev_version,
@@ -358,7 +452,12 @@ class JobExecutor:
                     "excerpt": item.content,
                 }
                 for item in evidence
-            ],
+            ]
+        )
+        result_payload = {
+            "decision": decision.decision.value,
+            "findings": findings,
+            "citations": citations_payload,
             "rule_hits": [hit.model_dump() for hit in rule_hits],
             "mode": synthesis_mode,
             "fast_path": decision.fast_path,
@@ -375,28 +474,6 @@ class JobExecutor:
             step_name="COMPLETED",
             event_type="state_changed",
             payload={"state": JobState.COMPLETED.value},
-        )
-
-    async def _search(
-        self,
-        repository: _DatabaseChunkRepository,
-        target_component: str,
-        rev_version: str,
-        query_text: str,
-    ) -> list[RankedChunk]:
-        candidates = await repository.fetch_candidates(
-            target_component=target_component, rev_version=rev_version
-        )
-        if not candidates:
-            return []
-        return search_chunks(
-            _CandidateSnapshot(candidates),
-            SearchQuery(
-                target_component=target_component,
-                rev_version=rev_version,
-                text=query_text,
-            ),
-            embedder=self._embedder,
         )
 
     async def resume_unfinished(
