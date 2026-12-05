@@ -66,7 +66,8 @@ _SAFE_NEGATION_WORDS_RE = re.compile(r"不锈钢|不含铅|不合格|不良|不�
 _NO_CHANGE_PHRASE_RE = re.compile(
     r"(?:无需|不用|不必|不要|并未|没有|暂不|暂无|切勿|严禁|禁止|不可|不能|"
     r"不会|不再|未曾|不需要|不打算)[一-鿿\s]{0,3}$|"
-    r"\b(?:do\s+not|don't|will\s+not|won't|not|never|no|without)\s*$",
+    r"\b(?:do\s+not|don't|will\s+not|won't|not|never|no|without)"
+    r"(?:\s+be(?:ing)?)?\s*$",
     re.IGNORECASE,
 )
 _NO_CHANGE_SHORT_RE = re.compile(r"(?:不|没|未|无|勿|别)[一-鿿\s]{0,2}$")
@@ -95,7 +96,9 @@ _OLD_TO_NEW_BETWEEN_RE = re.compile(
     re.IGNORECASE,
 )
 _ARROW_RE = re.compile(
-    r"->|→|=>|换成|改为|改成|降为|降至|降到|降低到|升为|升至|升到|提高至|提高为"
+    r"->|→|=>|换成|改为|改成|"
+    r"降为|降至|降到|降低为|降低至|降低到|下降到|下降至|"
+    r"升为|升至|升到|提高为|提高至|提高到|上升至|增高至"
 )
 
 _CRITICALITY_ALIASES: dict[str, Criticality] = {

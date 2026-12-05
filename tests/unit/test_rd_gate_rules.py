@@ -874,3 +874,42 @@ def test_same_clause_material_and_quality_compounds_do_not_negate_change(
     assert item is not None
     assert item.old_part_number == "A1B2C3"
     assert item.new_part_number == "D4E5F6"
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "Q1 A1B2C3 will not be replaced by D4E5F6",
+        "Q1 A1B2C3 never be replaced by D4E5F6",
+        "Q1 A1B2C3 without being replaced by D4E5F6",
+    ],
+)
+def test_english_negated_change_stays_no_change(note: str) -> None:
+    assert classify_bom_note(note) == "no_change"
+    assert parse_bom_note(note) is None
+
+
+@pytest.mark.parametrize(
+    ("note", "old_voltage", "new_voltage"),
+    [
+        ("Q1 用 D4E5F6 替换 A1B2C3，60V 降低至 30V", 60.0, 30.0),
+        ("Q1 用 D4E5F6 替换 A1B2C3，30V 提高到 60V", 30.0, 60.0),
+        ("Q1 用 D4E5F6 替换 A1B2C3，60V 下降到 30V", 60.0, 30.0),
+        ("Q1 用 D4E5F6 替换 A1B2C3，30V 上升至 60V", 30.0, 60.0),
+    ],
+)
+def test_voltage_transition_words_cover_common_forms(
+    note: str, old_voltage: float, new_voltage: float
+) -> None:
+    item = parse_bom_note(note)
+    assert item is not None
+    assert item.old_voltage_rating_v == old_voltage
+    assert item.new_voltage_rating_v == new_voltage
+    hits = evaluate_bom_changes([item])
+    if old_voltage > new_voltage:
+        assert any(
+            h.rule_id == "bom.voltage_rating_downgraded" and h.severity == "hard"
+            for h in hits
+        )
+    else:
+        assert hits == []
