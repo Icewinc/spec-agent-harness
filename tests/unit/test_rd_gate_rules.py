@@ -790,3 +790,87 @@ def test_resolve_note_direction_checks_exact_token_spans() -> None:
         resolve_note_direction("库存 A0B1C2，Q1 A1B2C3 替换 D4E5F6", "A1B2C3", "D4E5F6")
         is None
     )
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "Q1 原 A1B2C3 换成 D4E5F6，其余保持原样",
+        "Q1 沿用原 A1B2C3 封装，芯片换成 D4E5F6",
+        "Q1 没有问题的 A1B2C3 换成 D4E5F6",
+        "Q1 原 A1B2C3 换成 D4E5F6，Q2 未变更",
+    ],
+)
+def test_no_change_clause_never_swallows_real_substitution(note: str) -> None:
+    assert classify_bom_note(note) == "change"
+    item = parse_bom_note(note)
+    assert item is not None
+    assert item.refdes == "Q1"
+    assert item.old_part_number == "A1B2C3"
+    assert item.new_part_number == "D4E5F6"
+
+
+def test_three_part_note_with_trailing_keep_unchanged_is_not_no_change() -> None:
+    note = "库存 A0B1C2，Q1 用 30V 新料 D4E5F6 替换 60V 旧料 A1B2C3，其余保持原样"
+    assert classify_bom_note(note) == "unparseable"
+
+
+def test_voltage_transition_words_preserve_old_new_direction() -> None:
+    downgrade = parse_bom_note("Q1 用 D4E5F6 替换 A1B2C3，60V 降为 30V")
+    assert downgrade is not None
+    assert downgrade.old_part_number == "A1B2C3"
+    assert downgrade.new_part_number == "D4E5F6"
+    assert downgrade.old_voltage_rating_v == 60.0
+    assert downgrade.new_voltage_rating_v == 30.0
+    hits = evaluate_bom_changes([downgrade])
+    assert any(
+        h.rule_id == "bom.voltage_rating_downgraded" and h.severity == "hard"
+        for h in hits
+    )
+
+    upgrade = parse_bom_note("Q1 用 D4E5F6 替换 A1B2C3，30V 升至 60V")
+    assert upgrade is not None
+    assert upgrade.old_voltage_rating_v == 30.0
+    assert upgrade.new_voltage_rating_v == 60.0
+    assert evaluate_bom_changes([upgrade]) == []
+
+
+def test_bare_safety_compounds_do_not_trigger_safety_hard_rule() -> None:
+    for note in (
+        "Q1 安全库存 A1B2C3 替换为 D4E5F6",
+        "Q1 安全性测试 A1B2C3 替换为 D4E5F6",
+    ):
+        item = parse_bom_note(note)
+        assert item is not None
+        assert item.criticality == "standard"
+        assert evaluate_bom_changes([item]) == []
+
+    for note in (
+        "F1 安全件 A1B2C3 替换为 D4E5F6",
+        "F1 安全器件 A1B2C3 替换为 D4E5F6",
+        "F1 安全元器件 A1B2C3 替换为 D4E5F6",
+    ):
+        item = parse_bom_note(note)
+        assert item is not None
+        assert item.criticality == "safety"
+        assert any(
+            h.rule_id == "bom.safety_part_changed" for h in evaluate_bom_changes([item])
+        )
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "Q1 不锈钢外壳 A1B2C3 替换为 D4E5F6",
+        "Q1 不含铅工艺 A1B2C3 替换为 D4E5F6",
+        "Q1 不合格批次 A1B2C3 替换为 D4E5F6",
+    ],
+)
+def test_same_clause_material_and_quality_compounds_do_not_negate_change(
+    note: str,
+) -> None:
+    assert classify_bom_note(note) == "change"
+    item = parse_bom_note(note)
+    assert item is not None
+    assert item.old_part_number == "A1B2C3"
+    assert item.new_part_number == "D4E5F6"

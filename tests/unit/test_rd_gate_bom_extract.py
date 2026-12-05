@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from services.rd_gate.domain.bom_rules import evaluate_bom_changes
 from services.rd_gate.llm.router import (
     HttpRequest,
     ModelRouter,
@@ -945,3 +946,36 @@ def test_bom_llm_accepts_expanded_alternate_context_phrases(context_word: str) -
     assert outcome.degraded is False
     assert len(outcome.changes) == 1
     assert outcome.changes[0].alternates == ["A0B1C2"]
+
+
+def test_live_bom_extract_retains_change_when_trailing_clause_unchanged() -> None:
+    note = "库存 A0B1C2，Q1 用 30V 新料 D4E5F6 替换 60V 旧料 A1B2C3，其余保持原样"
+    payload = json.dumps(
+        {
+            "refdes": "Q1",
+            "old_part_number": "A1B2C3",
+            "new_part_number": "D4E5F6",
+            "old_voltage_rating_v": 60.0,
+            "new_voltage_rating_v": 30.0,
+        }
+    )
+    router = ModelRouter(
+        _settings(mode="openai_compatible", max_retries=0),
+        transport=lambda _req: _openai_envelope(payload),
+    )
+
+    outcome = extract_bom_notes([note], router=router)
+
+    assert outcome.degraded is False
+    assert len(outcome.changes) == 1
+    change = outcome.changes[0]
+    assert change.refdes == "Q1"
+    assert change.old_part_number == "A1B2C3"
+    assert change.new_part_number == "D4E5F6"
+    assert change.old_voltage_rating_v == 60.0
+    assert change.new_voltage_rating_v == 30.0
+    hits = evaluate_bom_changes(outcome.changes)
+    assert any(
+        h.rule_id == "bom.voltage_rating_downgraded" and h.severity == "hard"
+        for h in hits
+    )

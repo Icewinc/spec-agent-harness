@@ -48,8 +48,12 @@ _CRITICALITY_RE = re.compile(
 )
 _CJK_CRITICALITY_RE = re.compile(
     r"(?P<nonstd>非标件|非标)|"
-    r"(?P<neg>非|不是|不属于|并非|不算|不属)?\s*"
-    r"(?P<term>安规件|安规|安全件|安全|关键件|关键|普通件|普通)"
+    r"(?P<neg>非|不是|不属于|并非|不算|不属)\s*"
+    r"(?P<negterm>安规件|安规|安全元器件|安全器件|安全件|安全|关键件|关键|普通件|普通)|"
+    r"(?P<term>安规件|安规|安全元器件|安全器件|安全件|关键件|关键|普通件|普通)"
+)
+_NON_CRITICALITY_SAFETY_COMPOUNDS_RE = re.compile(
+    r"安全库存|安全性|安全距离|安全系数|安全余量|安全规范|安全测试"
 )
 _TOLERANCE_RE = re.compile(r"±\s*(\d+(?:\.\d+)?)\s*%")
 _NOTE_TOLERANCE_RE = re.compile(r"(?:±|\+/-)\s*(\d+(?:\.\d+)?)\s*%")
@@ -58,17 +62,16 @@ _CHANGE_INTENT_RE = re.compile(
     r"\breplaced?\s+(?:by|with)\b|\breplaces?\b|\breplacing\b|->|→|=>",
     re.IGNORECASE,
 )
+_SAFE_NEGATION_WORDS_RE = re.compile(r"不锈钢|不含铅|不合格|不良|不同|不断|没有问题")
 _NO_CHANGE_PHRASE_RE = re.compile(
-    r"无需|不用|不必|不要|并未|没有|暂不|暂无|切勿|严禁|禁止|不可|不能|"
-    r"不会|不再|未曾|不需要|不打算|"
-    r"\b(?:do\s+not|don't|will\s+not|won't|not|never|no|without)\b",
+    r"(?:无需|不用|不必|不要|并未|没有|暂不|暂无|切勿|严禁|禁止|不可|不能|"
+    r"不会|不再|未曾|不需要|不打算)[一-鿿\s]{0,3}$|"
+    r"\b(?:do\s+not|don't|will\s+not|won't|not|never|no|without)\s*$",
     re.IGNORECASE,
 )
-_NO_CHANGE_SHORT_RE = re.compile(
-    r"(?<!不锈钢)(?<!不含铅)(?:不|没|未|无|勿|别)[一-鿿\s]{0,2}$"
-)
+_NO_CHANGE_SHORT_RE = re.compile(r"(?:不|没|未|无|勿|别)[一-鿿\s]{0,2}$")
 _NO_CHANGE_STANDALONE_RE = re.compile(
-    r"仍用原料|仍使用原|沿用原|保持原|维持原|不作变更|未变更|无变更|不替换|无需替换"
+    r"仍用原料|仍使用原|沿用原|保持原|维持原|维持原状|不作变更|未变更|无变更|不替换|无需替换"
 )
 _UNCERTAIN_CLAUSE_RE = re.compile(
     r"待确认|需确认|待定|待评估|尚未|待评审|是否|可能|或许|也许|如果|假如|假设|"
@@ -91,13 +94,16 @@ _OLD_TO_NEW_BETWEEN_RE = re.compile(
     r"\breplaced\s+(?:by|with)\b|->|→|=>",
     re.IGNORECASE,
 )
-_ARROW_RE = re.compile(r"->|→|=>|换成|改为|改成")
+_ARROW_RE = re.compile(
+    r"->|→|=>|换成|改为|改成|降为|降至|降到|降低到|升为|升至|升到|提高至|提高为"
+)
 
 _CRITICALITY_ALIASES: dict[str, Criticality] = {
     "安规件": "safety",
     "安规": "safety",
+    "安全元器件": "safety",
+    "安全器件": "safety",
     "安全件": "safety",
-    "安全": "safety",
     "关键件": "key",
     "关键": "key",
     "普通件": "standard",
@@ -228,9 +234,13 @@ def _clause_prefix_before(text: str, pos: int) -> str:
 
 
 def _has_no_change_prefix(clause_prefix: str) -> bool:
-    if _NO_CHANGE_PHRASE_RE.search(clause_prefix):
+    cleaned = _SAFE_NEGATION_WORDS_RE.sub(
+        lambda m: " " * len(m.group(0)), clause_prefix
+    )
+    tail = cleaned[-16:]
+    if _NO_CHANGE_PHRASE_RE.search(tail):
         return True
-    return bool(_NO_CHANGE_SHORT_RE.search(clause_prefix))
+    return bool(_NO_CHANGE_SHORT_RE.search(tail))
 
 
 def _is_negated_or_uncertain_at(text: str, pos: int) -> bool:
@@ -238,6 +248,10 @@ def _is_negated_or_uncertain_at(text: str, pos: int) -> bool:
     if _UNCERTAIN_CLAUSE_RE.search(clause_prefix):
         return True
     return _has_no_change_prefix(clause_prefix)
+
+
+def _is_rating_arrow(text: str, pos: int) -> bool:
+    return bool(re.search(r"(?:\d\s*[Vv]|\d\s*%)\s*$", text[:pos]))
 
 
 def has_change_intent(text: str) -> bool:
@@ -248,12 +262,12 @@ def has_change_intent(text: str) -> bool:
     for match in _CHANGE_INTENT_RE.finditer(text):
         token = match.group(0)
         if _is_negated_or_uncertain_at(text, match.start()):
-            # Any negated or conditional substitution verb cancels change intent
-            # so a trailing "60V->30V" arrow cannot falsely satisfy it.
-            if token not in {"->", "→", "=>"}:
-                return False
             continue
-        affirmative = True
+        if token in {"->", "→", "=>"}:
+            if not _is_rating_arrow(text, match.start()):
+                affirmative = True
+            continue
+        return True
     return affirmative
 
 
@@ -266,31 +280,26 @@ def classify_bom_note(note: str) -> NoteClassification:
     if _UNCERTAIN_CLAUSE_RE.search(masked):
         return "uncertain"
 
-    saw_no_change = bool(_NO_CHANGE_STANDALONE_RE.search(masked))
-    saw_affirmative = False
+    affirmative_non_arrow = 0
+    negated_non_arrow = 0
+    affirmative_arrow = 0
     for match in _CHANGE_INTENT_RE.finditer(note):
         token = match.group(0)
         clause_prefix = _clause_prefix_before(note, match.start())
-        if _has_no_change_prefix(clause_prefix):
-            if token not in {"->", "→", "=>"}:
-                saw_no_change = True
-            continue
-        saw_affirmative = True
+        is_negated = _has_no_change_prefix(clause_prefix)
+        if token in {"->", "→", "=>"}:
+            if not is_negated and not _is_rating_arrow(note, match.start()):
+                affirmative_arrow += 1
+        elif is_negated:
+            negated_non_arrow += 1
+        else:
+            affirmative_non_arrow += 1
 
-    if saw_no_change and not saw_affirmative:
-        return "no_change"
-    if saw_no_change and _NO_CHANGE_STANDALONE_RE.search(masked):
-        return "no_change"
-    # Even if a trailing "60V->30V" arrow matched, a negated verb cancels change.
-    if saw_no_change:
-        non_arrow_affirmative = False
-        for match in _CHANGE_INTENT_RE.finditer(note):
-            if match.group(0) in {"->", "→", "=>"}:
-                continue
-            if not _has_no_change_prefix(_clause_prefix_before(note, match.start())):
-                non_arrow_affirmative = True
-        if not non_arrow_affirmative:
+    if affirmative_non_arrow == 0:
+        if negated_non_arrow > 0 or _NO_CHANGE_STANDALONE_RE.search(masked):
             return "no_change"
+        if affirmative_arrow == 0:
+            return "unparseable"
 
     if parse_bom_note(note) is not None:
         return "change"
@@ -301,6 +310,9 @@ def classify_bom_note(note: str) -> NoteClassification:
 def resolve_note_criticality(text: str) -> CriticalityResolution:
     """Resolve criticality deterministically, rejecting negations and conflicts."""
     masked = _mask_note_spans(text)
+    masked = _NON_CRITICALITY_SAFETY_COMPOUNDS_RE.sub(
+        lambda m: " " * len(m.group(0)), masked
+    )
     positive: set[Criticality] = set()
     negated: set[Criticality] = set()
 
@@ -329,16 +341,19 @@ def resolve_note_criticality(text: str) -> CriticalityResolution:
         if match.group("nonstd"):
             positive.add("standard")
             continue
+        neg_term = match.group("negterm")
+        if neg_term is not None:
+            level = "safety" if neg_term == "安全" else _normalise_criticality(neg_term)
+            if level is not None:
+                negated.add(level)
+            continue
         term = match.group("term")
         if term is None:
             continue
         level = _normalise_criticality(term)
         if level is None:
             continue
-        if match.group("neg"):
-            negated.add(level)
-        else:
-            positive.add(level)
+        positive.add(level)
 
     if negated or len(positive) > 1:
         return CriticalityResolution(status="ambiguous")
@@ -397,7 +412,10 @@ def _resolve_part_direction(
     between = note[e0:s1]
 
     # Case 1: explicit old -> new passive/destination wording.
-    if _OLD_TO_NEW_BETWEEN_RE.search(between):
+    old_to_new_match = _OLD_TO_NEW_BETWEEN_RE.search(between)
+    if old_to_new_match is not None and not _has_no_change_prefix(
+        _clause_prefix_before(note, e0 + old_to_new_match.start())
+    ):
         return "old_to_new"
 
     # Case 2: "replace A with/by/to B"
@@ -443,6 +461,36 @@ def _pair_values_by_direction(
     return val1, val0
 
 
+def _extract_active_refdes(note: str, masked: str) -> list[str]:
+    """Collect refdes outside pure standalone no-change clauses."""
+    clause_spans: list[tuple[int, int]] = []
+    start = 0
+    for match in _CLAUSE_SPLIT_RE.finditer(note):
+        clause_spans.append((start, match.start()))
+        start = match.end()
+    clause_spans.append((start, len(note)))
+
+    kept_spans: list[tuple[int, int]] = []
+    for c_start, c_end in clause_spans:
+        raw_clause = note[c_start:c_end]
+        masked_clause = masked[c_start:c_end]
+        if (
+            _NO_CHANGE_STANDALONE_RE.search(masked_clause)
+            and not _candidate_part_matches(raw_clause)
+            and not has_change_intent(raw_clause)
+        ):
+            continue
+        kept_spans.append((c_start, c_end))
+
+    seen: list[str] = []
+    for c_start, c_end in kept_spans:
+        for m in _NOTE_REFDES_RE.finditer(masked, c_start, c_end):
+            token = m.group(1)
+            if token not in seen:
+                seen.append(token)
+    return seen
+
+
 def parse_bom_note(note: str) -> BomChangeItem | None:
     """Deterministically parse a single BOM remark into a ``BomChangeItem``.
 
@@ -472,9 +520,7 @@ def parse_bom_note(note: str) -> BomChangeItem | None:
     package_spans = [(m.start(), m.end()) for m in _PACKAGE_RE.finditer(note)]
     masked = _mask_spans(note, [*part_spans, *package_spans])
 
-    refdes_matches = list(
-        dict.fromkeys(m.group(1) for m in _NOTE_REFDES_RE.finditer(masked))
-    )
+    refdes_matches = _extract_active_refdes(note, masked)
     if len(refdes_matches) != 1:
         return None
 
