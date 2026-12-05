@@ -83,8 +83,10 @@ prepare_database() {
     local database_url="$1"
     # Pass the DSN through the environment (not argv) and install the platform
     # extra implicitly, so a fresh checkout works without a prior uv sync.
-    if ! RD_GATE_DATABASE_URL="${database_url}" uv run --extra platform \
-        python -m services.rd_gate.db.migrations --seed; then
+    local embedder="${RD_GATE_EMBEDDER:-hash}"
+    if ! RD_GATE_DATABASE_URL="${database_url}" RD_GATE_EMBEDDER="${embedder}" \
+        uv run --extra platform \
+        python -m services.rd_gate.db.migrations --seed --embedder "${embedder}"; then
         cat >&2 <<'EOF'
 Database preparation failed.
 Ensure PostgreSQL 16+ is reachable and the pgvector extension is available,

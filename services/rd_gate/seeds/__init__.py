@@ -16,7 +16,12 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-from services.rd_gate.retrieval.embedding import EMBEDDING_DIM, hash_embedding
+from services.rd_gate.retrieval.embedding import (
+    EMBEDDING_DIM,
+    Embedder,
+    HashEmbedder,
+    hash_embedding,
+)
 
 if TYPE_CHECKING:
     from psycopg import AsyncConnection
@@ -107,16 +112,24 @@ def vector_literal(vector: Sequence[float]) -> str:
 
 
 async def load_seeds(
-    conn: AsyncConnection[Any], payload: SeedPayload | None = None
+    conn: AsyncConnection[Any],
+    payload: SeedPayload | None = None,
+    *,
+    embedder: Embedder | None = None,
 ) -> SeedLoadResult:
     """Idempotently upsert the seed corpus into PostgreSQL.
 
     The function owns its transaction: it commits before returning when the
     caller's connection is not already inside an explicit transaction, so a
     pooled (non-autocommit) connection cannot silently roll the seeds back.
+
+    Vectors are produced by ``embedder`` (hash by default, so CI needs nothing).
+    Reloading under a different embedder purges rows from the other space first,
+    so two vector spaces never share the table.
     """
     data = payload or load_seed_payload()
     docs_by_id = {doc.doc_id: doc for doc in data.docs}
+    active = embedder if embedder is not None else HashEmbedder()
 
     chunk_rows: list[tuple[Any, ...]] = []
     for chunk in data.chunks:
@@ -131,11 +144,16 @@ async def load_seeds(
                 chunk.page_num,
                 chunk.section_ref,
                 chunk.content,
-                vector_literal(hash_embedding(chunk.content)),
+                vector_literal(active.embed_one(chunk.content)),
+                active.embed_id,
             )
         )
 
     async with conn.transaction():
+        # Purge rows from any other embedder space so the table holds one space.
+        await conn.execute(
+            "DELETE FROM doc_chunks WHERE embedder_id <> %s", (active.embed_id,)
+        )
         for doc in data.docs:
             await conn.execute(
                 """
@@ -167,8 +185,8 @@ async def load_seeds(
                 """
                 INSERT INTO doc_chunks (
                     chunk_id, doc_id, target_component, rev_version, doc_category,
-                    page_num, section_ref, content, embedding
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::vector)
+                    page_num, section_ref, content, embedding, embedder_id
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::vector, %s)
                 ON CONFLICT (chunk_id) DO UPDATE SET
                     doc_id = EXCLUDED.doc_id,
                     target_component = EXCLUDED.target_component,
@@ -177,7 +195,8 @@ async def load_seeds(
                     page_num = EXCLUDED.page_num,
                     section_ref = EXCLUDED.section_ref,
                     content = EXCLUDED.content,
-                    embedding = EXCLUDED.embedding
+                    embedding = EXCLUDED.embedding,
+                    embedder_id = EXCLUDED.embedder_id
                 """,
                 row,
             )

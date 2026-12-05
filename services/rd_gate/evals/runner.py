@@ -13,7 +13,7 @@ from services.rd_gate.domain.assess import assess_inputs
 from services.rd_gate.domain.esp32_panic import extract_errata_codes
 from services.rd_gate.domain.gate import GateInput, decide
 from services.rd_gate.evals.cases import EvalCase, build_cases
-from services.rd_gate.retrieval.embedding import hash_embedding
+from services.rd_gate.retrieval.embedding import Embedder, HashEmbedder
 from services.rd_gate.retrieval.repository import (
     ChunkRecord,
     DocumentRecord,
@@ -24,7 +24,9 @@ from services.rd_gate.seeds import load_seed_payload
 from services.rd_gate.seeds.dvt import load_dvt_limits
 
 
-def _seed_repository() -> tuple[InMemoryChunkRepository, dict[str, DocumentRecord]]:
+def _seed_repository(
+    embedder: Embedder,
+) -> tuple[InMemoryChunkRepository, dict[str, DocumentRecord]]:
     payload = load_seed_payload()
     documents = [
         DocumentRecord(
@@ -47,7 +49,7 @@ def _seed_repository() -> tuple[InMemoryChunkRepository, dict[str, DocumentRecor
             page_num=chunk.page_num,
             section_ref=chunk.section_ref,
             content=chunk.content,
-            embedding=hash_embedding(chunk.content),
+            embedding=embedder.embed_one(chunk.content),
         )
         for chunk in payload.chunks
     ]
@@ -58,8 +60,10 @@ def guardrail_decide(
     case: EvalCase,
     repository: InMemoryChunkRepository,
     documents: dict[str, DocumentRecord],
+    embedder: Embedder | None = None,
 ) -> dict[str, Any]:
     """Run one case through the full guardrail stack."""
+    active_embedder = embedder if embedder is not None else HashEmbedder()
     assessment = assess_inputs(case.job_type, case.input_payload, load_dvt_limits())
     rule_hits = assessment.rule_hits
     parse_incomplete = assessment.parse_incomplete
@@ -88,6 +92,7 @@ def guardrail_decide(
                 rev_version=case.rev_version,
                 text=assessment.query_text,
             ),
+            embedder=active_embedder,
         )
         has_active_document = bool(
             repository.active_revisions(target_component=case.target_component)
@@ -132,16 +137,17 @@ def guardrail_decide(
     }
 
 
-def run_evaluation() -> Any:
+def run_evaluation(embedder: Embedder | None = None) -> Any:
     """Run every case through the Baseline stub and the Guardrail stack."""
     from services.rd_gate.evals.baseline import baseline_decide
     from services.rd_gate.evals.report import build_report
 
-    repository, documents = _seed_repository()
+    active_embedder = embedder if embedder is not None else HashEmbedder()
+    repository, documents = _seed_repository(active_embedder)
     outcomes: list[dict[str, Any]] = []
 
     for case in build_cases():
-        guardrail = guardrail_decide(case, repository, documents)
+        guardrail = guardrail_decide(case, repository, documents, active_embedder)
         baseline = baseline_decide(case)
         outcomes.append(
             {

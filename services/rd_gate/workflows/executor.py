@@ -21,6 +21,7 @@ from services.rd_gate.domain.assess import assess_inputs
 from services.rd_gate.domain.esp32_panic import extract_errata_codes
 from services.rd_gate.domain.gate import GateInput, decide
 from services.rd_gate.llm.router import ModelRouter, load_settings
+from services.rd_gate.retrieval.embedding import Embedder, get_embedder
 from services.rd_gate.retrieval.repository import ChunkRecord, DocumentRecord
 from services.rd_gate.retrieval.search import RankedChunk, SearchQuery, search_chunks
 from services.rd_gate.seeds.dvt import load_dvt_limits
@@ -48,8 +49,9 @@ class _DatabaseChunkRepository:
     embedding is taken from the stored column rather than recomputed.
     """
 
-    def __init__(self, conn: AsyncConnection[Any]) -> None:
+    def __init__(self, conn: AsyncConnection[Any], *, embedder_id: str) -> None:
         self._conn = conn
+        self._embedder_id = embedder_id
 
     async def fetch_candidates(
         self, *, target_component: str, rev_version: str
@@ -67,8 +69,9 @@ class _DatabaseChunkRepository:
                 WHERE d.effective_status = 'active'
                   AND d.target_component = %s
                   AND d.rev_version = %s
+                  AND c.embedder_id = %s
                 """,
-                (target_component, rev_version),
+                (target_component, rev_version, self._embedder_id),
             )
         ).fetchall()
 
@@ -158,8 +161,11 @@ class _CandidateSnapshot:
 class JobExecutor:
     """Runs diagnosis jobs through the state machine with persisted events."""
 
-    def __init__(self, repository: JobRepository) -> None:
+    def __init__(
+        self, repository: JobRepository, *, embedder: Embedder | None = None
+    ) -> None:
         self._repository = repository
+        self._embedder = embedder if embedder is not None else get_embedder()
 
     async def run_job(
         self,
@@ -228,7 +234,9 @@ class JobExecutor:
                 },
             )
 
-            repository = _DatabaseChunkRepository(conn)
+            repository = _DatabaseChunkRepository(
+                conn, embedder_id=self._embedder.embed_id
+            )
             known = await repository.known_errata_codes(
                 target_component=target_component
             )
@@ -271,7 +279,9 @@ class JobExecutor:
         else:
             state = transition(state, JobState.DOC_RETRIEVE)
             await self._repository.update_state(conn, job_id=job_id, state=state)
-            repository = _DatabaseChunkRepository(conn)
+            repository = _DatabaseChunkRepository(
+                conn, embedder_id=self._embedder.embed_id
+            )
             evidence = await self._search(
                 repository, target_component, rev_version, query_text
             )
@@ -386,6 +396,7 @@ class JobExecutor:
                 rev_version=rev_version,
                 text=query_text,
             ),
+            embedder=self._embedder,
         )
 
     async def resume_unfinished(

@@ -18,7 +18,7 @@ from collections.abc import Sequence
 
 from pydantic import BaseModel, Field
 
-from services.rd_gate.retrieval.embedding import hash_embedding
+from services.rd_gate.retrieval.embedding import Embedder, HashEmbedder
 from services.rd_gate.retrieval.repository import (
     ChunkRecord,
     ChunkRepository,
@@ -124,9 +124,13 @@ def search_chunks(
     query: SearchQuery,
     *,
     terminology: Terminology | None = None,
+    embedder: Embedder | None = None,
 ) -> list[RankedChunk]:
     """Search active chunks for one version scope and return ranked hits."""
     table = terminology if terminology is not None else load_terminology()
+    # The query vector must come from the same embedder that produced the stored
+    # vectors, otherwise the two live in different spaces and ranking is noise.
+    active_embedder = embedder if embedder is not None else HashEmbedder()
     candidates = repository.fetch_candidates(
         target_component=query.target_component,
         rev_version=query.rev_version,
@@ -141,7 +145,7 @@ def search_chunks(
     if not anchored:
         return []
 
-    query_vector = hash_embedding(query.text)
+    query_vector = active_embedder.embed_one(query.text)
 
     vector_scores = {
         chunk.chunk_id: _cosine(query_vector, chunk.embedding) for _, chunk in anchored

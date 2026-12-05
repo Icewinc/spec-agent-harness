@@ -17,11 +17,16 @@ Two properties matter for the gate platform:
 from __future__ import annotations
 
 import hashlib
+import json
 import math
+import os
 import re
 import struct
 import unicodedata
+import urllib.error
+import urllib.request
 from collections.abc import Iterator
+from typing import Protocol
 
 EMBEDDING_DIM = 384
 
@@ -89,3 +94,81 @@ def hash_embedding(text: str) -> list[float]:
     # Normalise then round-trip through float32 so the stored vector is exactly
     # what pgvector will hold; the two backends must never disagree on ordering.
     return [_to_float32(value / norm) for value in vector]
+
+
+class Embedder(Protocol):
+    """A pluggable text-to-vector backend.
+
+    ``embed_id`` names the vector space; rows produced by different embedders
+    must never share a column without a reload, so the id is persisted alongside
+    each vector. ``dimension`` lets callers reject a mismatch before writing.
+    """
+
+    embed_id: str
+    dimension: int
+
+    def embed_one(self, text: str) -> list[float]:
+        """Return the embedding of a single string."""
+        ...
+
+
+class HashEmbedder:
+    """Deterministic, dependency-free embedder used by CI and offline runs."""
+
+    embed_id = "hash-v1"
+    dimension = EMBEDDING_DIM
+
+    def embed_one(self, text: str) -> list[float]:
+        return hash_embedding(text)
+
+
+class OllamaEmbedder:
+    """Local multilingual embedder backed by Ollama's ``bge-m3`` model.
+
+    It speaks only to a loopback Ollama instance via the standard library, so it
+    adds no dependency and makes no outbound call.
+    """
+
+    embed_id = "bge-m3"
+    dimension = 1024
+
+    def __init__(self, *, url: str | None = None, model: str | None = None) -> None:
+        self._url = (url or os.environ.get("RD_GATE_OLLAMA_URL", "")).strip() or (
+            "http://127.0.0.1:11434"
+        )
+        self._model = (model or os.environ.get("RD_GATE_EMBED_MODEL", "")).strip() or (
+            "bge-m3"
+        )
+
+    def embed_one(self, text: str) -> list[float]:
+        payload = json.dumps({"model": self._model, "input": text}).encode("utf-8")
+        request = urllib.request.Request(
+            f"{self._url}/api/embed",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                body = json.loads(response.read().decode("utf-8"))
+        except (urllib.error.URLError, OSError) as exc:
+            raise RuntimeError(
+                f"cannot reach Ollama at {self._url}; start it or use RD_GATE_EMBEDDER=hash"
+            ) from exc
+        embeddings = body.get("embeddings") or []
+        if not embeddings or len(embeddings[0]) != self.dimension:
+            raise RuntimeError(
+                f"Ollama model {self._model!r} returned an unexpected embedding shape"
+            )
+        return [float(value) for value in embeddings[0]]
+
+
+def get_embedder() -> Embedder:
+    """Return the configured embedder (CI default: hash)."""
+    backend = os.environ.get("RD_GATE_EMBEDDER", "").strip().lower() or "hash"
+    if backend == "hash":
+        return HashEmbedder()
+    if backend == "ollama":
+        return OllamaEmbedder()
+    raise ValueError(
+        f"unknown RD_GATE_EMBEDDER {backend!r}; expected 'hash' or 'ollama'"
+    )

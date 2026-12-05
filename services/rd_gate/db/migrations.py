@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -21,6 +22,7 @@ from psycopg import AsyncClientCursor, AsyncConnection, sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from services.rd_gate.config import get_database_url
+from services.rd_gate.retrieval.embedding import Embedder, get_embedder
 from services.rd_gate.seeds import SeedLoadResult, load_seeds
 
 _SCHEMA_MIGRATIONS_DDL = """
@@ -39,12 +41,30 @@ class Migration:
     sql_text: str
 
 
+# 0002 allows any embedding dimension so CI (384-d hash) and local (1024-d
+# bge-m3) can share a column without a type clash. The embedder id is persisted
+# per row; a reload under a different embedder purges the others, so two vector
+# spaces never mix within one table.
+_MIGRATION_0002 = """
+ALTER TABLE doc_chunks
+    ALTER COLUMN embedding TYPE vector USING embedding::vector;
+
+ALTER TABLE doc_chunks
+    ADD COLUMN IF NOT EXISTS embedder_id TEXT NOT NULL DEFAULT 'hash-v1';
+"""
+
+
 def migrations() -> tuple[Migration, ...]:
     """Return the ordered migration list."""
     schema_sql = (
         files("services.rd_gate.db").joinpath("schema.sql").read_text(encoding="utf-8")
     )
-    return (Migration(version="0001_initial_schema", sql_text=schema_sql),)
+    return (
+        Migration(version="0001_initial_schema", sql_text=schema_sql),
+        Migration(
+            version="0002_unbounded_vector_and_embedder", sql_text=_MIGRATION_0002
+        ),
+    )
 
 
 async def apply_migrations(conn: AsyncConnection[Any]) -> list[str]:
@@ -115,13 +135,13 @@ def _redact_database_url(database_url: str) -> str:
 
 
 async def _migrate_and_seed(
-    database_url: str, seed: bool
+    database_url: str, seed: bool, *, embedder: Embedder | None = None
 ) -> tuple[list[str], SeedLoadResult | None]:
     # Deliberately not autocommit: the migration and seed helpers own their
     # transactions and must persist through a normal pooled-style connection.
     async with await AsyncConnection.connect(database_url) as conn:
         applied = await apply_migrations(conn)
-        seed_result = await load_seeds(conn) if seed else None
+        seed_result = await load_seeds(conn, embedder=embedder) if seed else None
     return applied, seed_result
 
 
@@ -138,6 +158,12 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Require the target database to exist already.",
     )
+    parser.add_argument(
+        "--embedder",
+        choices=["hash", "ollama"],
+        default=None,
+        help="Override RD_GATE_EMBEDDER when seeding (hash default in CI).",
+    )
     return parser
 
 
@@ -150,7 +176,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args.no_create_database:
         created = asyncio.run(ensure_database(database_url))
 
-    applied, seed_result = asyncio.run(_migrate_and_seed(database_url, bool(args.seed)))
+    if args.embedder:
+        os.environ["RD_GATE_EMBEDDER"] = args.embedder
+
+    applied, seed_result = asyncio.run(
+        _migrate_and_seed(database_url, bool(args.seed), embedder=get_embedder())
+    )
 
     if created:
         print(f"Created database at {safe_url}")

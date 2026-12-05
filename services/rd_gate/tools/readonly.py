@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel
 
+from services.rd_gate.retrieval.embedding import Embedder, HashEmbedder
 from services.rd_gate.retrieval.repository import ChunkRepository
 from services.rd_gate.retrieval.search import RankedChunk, SearchQuery, search_chunks
 
@@ -46,9 +47,11 @@ class ReadOnlyTools:
         *,
         repository: ChunkRepository,
         job_history: list[JobSummary],
+        embedder: Embedder | None = None,
     ) -> None:
         self._repository = repository
         self._job_history = list(job_history)
+        self._embedder = embedder if embedder is not None else HashEmbedder()
 
     def get_active_doc_versions(self, target_component: str) -> list[DocVersion]:
         """Return the active controlled document versions for a component."""
@@ -92,6 +95,7 @@ class ReadOnlyTools:
                 text=text,
                 limit=limit,
             ),
+            embedder=self._embedder,
         )
 
     def lookup_errata_by_code(
@@ -111,6 +115,7 @@ class ReadOnlyTools:
                     text=code,
                     limit=50,
                 ),
+                embedder=self._embedder,
             ):
                 if code.lower() in hit.section_ref.lower():
                     hits.append(hit)

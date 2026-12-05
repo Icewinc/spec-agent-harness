@@ -115,7 +115,7 @@ def test_hash_embedding_is_deterministic_and_normalized() -> None:
 
 
 @requires_database
-def test_migrations_create_six_tables_with_vector_384() -> None:
+def test_migrations_create_six_tables_with_unbounded_vector() -> None:
     async def check(conn: AsyncConnection[Any]) -> None:
         rows = await (
             await conn.execute(
@@ -139,12 +139,31 @@ def test_migrations_create_six_tables_with_vector_384() -> None:
             )
         ).fetchone()
         assert embedding_type is not None
-        assert embedding_type[0] == f"vector({EMBEDDING_DIM})"
+        # 0002 drops the fixed dimension so CI (384) and local bge-m3 (1024) can
+        # share the column without a type clash.
+        assert embedding_type[0] == "vector"
+
+        columns = await (
+            await conn.execute(
+                """
+                SELECT attribute.attname
+                FROM pg_attribute AS attribute
+                JOIN pg_class AS relation ON relation.oid = attribute.attrelid
+                JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+                WHERE relation.relname = 'doc_chunks'
+                  AND namespace.nspname = current_schema()
+                """
+            )
+        ).fetchall()
+        assert "embedder_id" in {row[0] for row in columns}
 
         applied = await (
-            await conn.execute("SELECT version FROM schema_migrations")
+            await conn.execute("SELECT version FROM schema_migrations ORDER BY version")
         ).fetchall()
-        assert [row[0] for row in applied] == ["0001_initial_schema"]
+        assert [row[0] for row in applied] == [
+            "0001_initial_schema",
+            "0002_unbounded_vector_and_embedder",
+        ]
 
         invalid_pages = await (
             await conn.execute("SELECT count(*) FROM doc_chunks WHERE page_num <= 0")
@@ -284,7 +303,10 @@ def test_database_bootstrap_commits_on_non_autocommit_connection() -> None:
             # connection must not be what makes the schema and seeds persist.
             conn = await psycopg.AsyncConnection.connect(database_url)
             try:
-                assert await apply_migrations(conn) == ["0001_initial_schema"]
+                assert await apply_migrations(conn) == [
+                    "0001_initial_schema",
+                    "0002_unbounded_vector_and_embedder",
+                ]
                 seed_result = await load_seeds(conn)
             finally:
                 await conn.close()
