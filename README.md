@@ -276,7 +276,7 @@ uv run python scripts/netlist_diff.py examples/netlist-diff/old.net examples/net
 
 替代料逐项硬校验：封装不同、引脚数不同、耐压降低、温区未覆盖原范围、额定电流降低、RoHS 丢失、安规标志丢失均报 hard；料号不在库中时普通件报 warn、安规件报 hard。`smps_dvt_release` 的在线 executor 与离线 evals 使用同一判定路径，命中 hard 直接走现有快通道/FALLBACK，不新增状态机分支。
 
-## 本地 MCP Server（v1.3，Resources）
+## 本地 MCP Server（v1.3，Resources + Tools）
 
 `adapters/mcp/` 是独立薄适配层，Core/Platform 不依赖 MCP。安装可选依赖后通过 stdio 启动（不监听网络端口）：
 
@@ -290,6 +290,16 @@ uv run rd-gate-mcp
 - `rdgate://controlled-docs`：仅 `effective_status == "active"` 的受控文档元数据；
 - `rdgate://npi-rules`：DVT 阈值与 Pin-to-Pin 规则元数据；
 - `rdgate://avl`：认可料号参数快照（seed 暂未单独维护 AVL 审批字段）。
+
+六个受控 Tool：
+
+- `search_controlled_docs`、`lookup_errata_by_code`：只读检索；
+- `verify_dvt_and_bom`：DVT/BOM/Pin-to-Pin 规则 + 三态门控，不调用模型；
+- `harness_check`：scope 校验，只执行 TASK-SPEC 声明的 `gate_commands`；
+- `harness_scout`：在仓库内生成 context pack；
+- `harness_pack_review`：为已通过的运行生成 sandwich review pack。
+
+安全边界：所有参数使用 Pydantic `extra="forbid"`；不暴露 SQL、任意 URL、任意命令或任意写路径；仓库根默认为启动目录，可用 `RD_GATE_MCP_REPO_ROOT` 指定，`spec_path`/`repo_root`/输出目录必须位于根内并拒绝绝对越界与 `..`；工具异常以结构化错误返回，不崩溃 server。
 
 ## 目录结构
 

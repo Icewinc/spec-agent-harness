@@ -18,6 +18,14 @@ from adapters.mcp.resources import (
     controlled_docs_resource,
     npi_rules_resource,
 )
+from adapters.mcp.tools import (
+    harness_check,
+    harness_pack_review,
+    harness_scout,
+    lookup_errata_by_code,
+    search_controlled_docs,
+    verify_dvt_and_bom,
+)
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer
@@ -66,6 +74,40 @@ def build_server() -> MCPServer[Any]:
         description="Approved part parameter snapshot (seed snapshot).",
         mime_type="application/json",
     )(avl_resource)
+    server.tool(
+        name="search_controlled_docs",
+        description=(
+            "Search active controlled documents for one component revision and "
+            "return page-anchored hits."
+        ),
+    )(search_controlled_docs)
+    server.tool(
+        name="lookup_errata_by_code",
+        description=("Find active errata whose section reference names a given code."),
+    )(lookup_errata_by_code)
+    server.tool(
+        name="verify_dvt_and_bom",
+        description=(
+            "Run deterministic DVT, BOM and Pin-to-Pin rules plus the tri-state "
+            "gate; no model or database is used."
+        ),
+    )(verify_dvt_and_bom)
+    server.tool(
+        name="harness_check",
+        description=(
+            "Check scope and run only the gate_commands declared in a TASK-SPEC."
+        ),
+    )(harness_check)
+    server.tool(
+        name="harness_scout",
+        description=(
+            "Build a context pack for the TASK-SPEC allowed files inside the repo."
+        ),
+    )(harness_scout)
+    server.tool(
+        name="harness_pack_review",
+        description=("Build the sandwich review pack for an existing green gate run."),
+    )(harness_pack_review)
     return server
 
 
