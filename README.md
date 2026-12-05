@@ -276,6 +276,21 @@ uv run python scripts/netlist_diff.py examples/netlist-diff/old.net examples/net
 
 替代料逐项硬校验：封装不同、引脚数不同、耐压降低、温区未覆盖原范围、额定电流降低、RoHS 丢失、安规标志丢失均报 hard；料号不在库中时普通件报 warn、安规件报 hard。`smps_dvt_release` 的在线 executor 与离线 evals 使用同一判定路径，命中 hard 直接走现有快通道/FALLBACK，不新增状态机分支。
 
+## 本地 MCP Server（v1.3，Resources）
+
+`adapters/mcp/` 是独立薄适配层，Core/Platform 不依赖 MCP。安装可选依赖后通过 stdio 启动（不监听网络端口）：
+
+```bash
+uv sync --extra platform --extra mcp
+uv run rd-gate-mcp
+```
+
+提供三个只读 Resource，内容全部来自版本化 seed：
+
+- `rdgate://controlled-docs`：仅 `effective_status == "active"` 的受控文档元数据；
+- `rdgate://npi-rules`：DVT 阈值与 Pin-to-Pin 规则元数据；
+- `rdgate://avl`：认可料号参数快照（seed 暂未单独维护 AVL 审批字段）。
+
 ## 目录结构
 
 ```text
@@ -300,6 +315,7 @@ spec-agent-harness/
 │   ├── build_demo_bundle.py                  # 真实运行并导出 demo_bundle.json
 │   ├── dev_up.sh                             # 探测/启动本地 PG、迁移与种子
 │   └── dev_down.sh                           # 停止 dev_up 启动的 Docker 数据库
+├── adapters/mcp/                             # v1.3 独立 MCP 薄适配层（Resources，stdio）
 ├── services/rd_gate/                         # v1.0 Platform 服务层
 │   ├── config.py                             # DSN 等环境配置
 │   ├── db/                                   # 手写幂等迁移、schema.sql

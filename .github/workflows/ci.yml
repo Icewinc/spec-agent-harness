@@ -35,7 +35,7 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --locked --extra platform
+        run: uv sync --locked --extra platform --extra mcp
 
       - name: Ruff lint
         run: uv run ruff check .
@@ -44,7 +44,7 @@ jobs:
         run: uv run ruff format --check .
 
       - name: Mypy (strict)
-        run: uv run mypy --strict src services
+        run: uv run mypy --strict src services adapters
 
       - name: Pytest
         run: uv run pytest
