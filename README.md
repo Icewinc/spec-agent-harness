@@ -250,10 +250,16 @@ uv run python scripts/build_demo_bundle.py
 
 ## 硬件文本网表差异审查（v1.2）
 
-纯确定性插件，对两版标准化 CSV 网表做逐引脚比对，不调用模型、不联网。输入列（表头大小写不敏感）为 `refdes,pin,net,part_number,package,net_class,voltage`，每行表示一条「器件引脚 → 网络」连接。
+纯确定性插件，对两版标准化 CSV 或 KiCad 6/7 `.net`（S-expression）网表做逐引脚比对，不调用模型、不联网。CSV 输入列（表头大小写不敏感）为 `refdes,pin,net,part_number,package,net_class,voltage`，每行表示一条「器件引脚 → 网络」连接。
 
 ```bash
 uv run python scripts/netlist_diff.py examples/netlist-diff/old.csv examples/netlist-diff/new.csv --format json
+```
+
+KiCad 网表按文件后缀（`.net` / `.kicad_net`）自动识别，也可用 `--format csv|kicad` 显式覆盖输入格式（此时输出 JSON）：
+
+```bash
+uv run python scripts/netlist_diff.py examples/netlist-diff/old.net examples/netlist-diff/new.net --format json
 ```
 
 输出三类核心 finding：

@@ -11,6 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 CLI = REPO_ROOT / "scripts" / "netlist_diff.py"
 EXAMPLES = REPO_ROOT / "examples" / "netlist-diff"
 EXPECTED = EXAMPLES / "expected_findings.json"
+EXPECTED_NET = EXAMPLES / "expected_findings_net.json"
 
 FindingKey = tuple[str, str, str, str]
 
@@ -65,6 +66,78 @@ def test_example_cli_matches_expected_findings() -> None:
     } <= rules
     assert "NaN" not in result.stdout
     assert "Infinity" not in result.stdout
+
+
+def test_kicad_example_cli_matches_expected_findings() -> None:
+    result = _run(
+        str(EXAMPLES / "old.net"),
+        str(EXAMPLES / "new.net"),
+        "--format",
+        "json",
+    )
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    expected = json.loads(EXPECTED_NET.read_text(encoding="utf-8"))
+    assert _projection(payload["findings"]) == _projection(expected)
+    assert payload["summary"] == {
+        "total": 6,
+        "hard": 3,
+        "warn": 1,
+        "info": 2,
+    }
+    rules = {finding["rule_id"] for finding in payload["findings"]}
+    assert {
+        "netlist.power_rail_reassigned",
+        "netlist.pin_became_unconnected",
+        "netlist.package_incompatible",
+    } <= rules
+
+
+def test_kicad_input_override_matches_auto_detection() -> None:
+    auto = _run(str(EXAMPLES / "old.net"), str(EXAMPLES / "new.net"))
+    explicit = _run(
+        str(EXAMPLES / "old.net"),
+        str(EXAMPLES / "new.net"),
+        "--format",
+        "kicad",
+    )
+
+    assert auto.returncode == 0, auto.stderr
+    assert explicit.returncode == 0, explicit.stderr
+    assert auto.stdout == explicit.stdout
+
+
+def test_kicad_malformed_input_exits_nonzero(tmp_path: Path) -> None:
+    bad = tmp_path / "bad.net"
+    bad.write_text("(kicad_netlist (components", encoding="utf-8")
+
+    result = _run(
+        str(EXAMPLES / "old.net"),
+        str(bad),
+        "--format",
+        "json",
+    )
+
+    assert result.returncode == 2
+    assert "unbalanced parentheses" in result.stderr
+    assert result.stdout == ""
+
+
+def test_csv_input_override_on_net_extension(tmp_path: Path) -> None:
+    fake = tmp_path / "actually_csv.net"
+    fake.write_text(
+        "refdes,pin,net,part_number,package,net_class,voltage\n"
+        "U1,1,VIN,P,0603,power,\n",
+        encoding="utf-8",
+    )
+
+    result = _run(str(fake), str(fake), "--format", "csv")
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["findings"] == []
+    assert "cannot detect netlist format" not in result.stderr
 
 
 def test_cli_defaults_to_json_and_supports_markdown() -> None:

@@ -1,0 +1,38 @@
+[
+  {
+    "rule_id": "netlist.package_incompatible",
+    "severity": "hard",
+    "refdes": "Q1",
+    "pin": "1"
+  },
+  {
+    "rule_id": "netlist.pin_became_unconnected",
+    "severity": "hard",
+    "refdes": "R1",
+    "pin": "2"
+  },
+  {
+    "rule_id": "netlist.power_rail_reassigned",
+    "severity": "hard",
+    "refdes": "C2",
+    "pin": "1"
+  },
+  {
+    "rule_id": "netlist.package_changed",
+    "severity": "warn",
+    "refdes": "C1",
+    "pin": "1"
+  },
+  {
+    "rule_id": "netlist.component_added",
+    "severity": "info",
+    "refdes": "R2",
+    "pin": "1"
+  },
+  {
+    "rule_id": "netlist.component_removed",
+    "severity": "info",
+    "refdes": "Q2",
+    "pin": "1"
+  }
+]

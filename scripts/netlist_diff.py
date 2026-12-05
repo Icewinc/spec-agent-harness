@@ -1,10 +1,13 @@
-"""Diff two standardised CSV netlists without invoking any model or network.
+"""Diff two CSV or KiCad `.net` netlists without invoking a model or network.
 
 Usage:
     uv run python scripts/netlist_diff.py old.csv new.csv [--format json|markdown]
+    uv run python scripts/netlist_diff.py old.net new.net [--format json|markdown]
 
-A difference is data, not a script failure, so a successful diff exits 0 even
-when hard findings are present. Malformed input or unreadable files exit 2.
+Input format is detected from the file suffix. ``--format csv`` or
+``--format kicad`` overrides detection (and emits JSON). A difference is data,
+not a script failure, so a successful diff exits 0 even when hard findings are
+present. Malformed input or unreadable files exit 2.
 """
 
 from __future__ import annotations
@@ -19,20 +22,37 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from services.rd_gate.domain.netlist_diff import NetlistDiffResult
-from services.rd_gate.plugins.netlist_diff.service import diff_netlist_files
+from services.rd_gate.plugins.netlist_diff.service import (
+    NetlistFormat,
+    diff_netlist_files,
+)
+
+_INPUT_FORMATS = ("csv", "kicad")
+_OUTPUT_FORMATS = ("json", "markdown")
+
+
+def _input_format(value: str) -> NetlistFormat | None:
+    if value == "csv":
+        return "csv"
+    if value == "kicad":
+        return "kicad"
+    return None
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Deterministic diff of two normalised CSV netlists.",
+        description="Deterministic diff of two CSV or KiCad netlists.",
     )
-    parser.add_argument("old", type=Path, help="Baseline CSV netlist path.")
-    parser.add_argument("new", type=Path, help="Updated CSV netlist path.")
+    parser.add_argument("old", type=Path, help="Baseline netlist path.")
+    parser.add_argument("new", type=Path, help="Updated netlist path.")
     parser.add_argument(
         "--format",
-        choices=("json", "markdown"),
+        choices=(*_OUTPUT_FORMATS, *_INPUT_FORMATS),
         default="json",
-        help="Output format (default: json).",
+        help=(
+            "Output format json|markdown, or input-format override csv|kicad "
+            "(the latter emits JSON). Default: json."
+        ),
     )
     return parser.parse_args(argv)
 
@@ -83,7 +103,11 @@ def main(argv: list[str] | None = None) -> int:
     """Run the CLI and print findings; errors exit non-zero."""
     args = _parse_args(argv)
     try:
-        result = diff_netlist_files(args.old, args.new)
+        result = diff_netlist_files(
+            args.old,
+            args.new,
+            fmt=_input_format(args.format),
+        )
     except (OSError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
