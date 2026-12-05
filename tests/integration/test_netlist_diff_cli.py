@@ -1,0 +1,114 @@
+"""Integration tests for the netlist diff CLI and its example fixtures."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CLI = REPO_ROOT / "scripts" / "netlist_diff.py"
+EXAMPLES = REPO_ROOT / "examples" / "netlist-diff"
+EXPECTED = EXAMPLES / "expected_findings.json"
+
+FindingKey = tuple[str, str, str, str]
+
+
+def _run(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(CLI), *args],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+
+
+def _projection(findings: list[dict[str, object]]) -> list[FindingKey]:
+    return [
+        (
+            str(finding["rule_id"]),
+            str(finding["severity"]),
+            str(finding["refdes"]),
+            str(finding["pin"]),
+        )
+        for finding in findings
+    ]
+
+
+def test_example_cli_matches_expected_findings() -> None:
+    result = _run(
+        str(EXAMPLES / "old.csv"),
+        str(EXAMPLES / "new.csv"),
+        "--format",
+        "json",
+    )
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    expected = json.loads(EXPECTED.read_text(encoding="utf-8"))
+    assert _projection(payload["findings"]) == _projection(expected)
+    assert payload["summary"] == {
+        "total": 6,
+        "hard": 3,
+        "warn": 1,
+        "info": 2,
+    }
+
+    rules = {finding["rule_id"] for finding in payload["findings"]}
+    assert {
+        "netlist.power_rail_reassigned",
+        "netlist.pin_became_unconnected",
+        "netlist.package_incompatible",
+    } <= rules
+
+
+def test_cli_defaults_to_json_and_supports_markdown() -> None:
+    json_result = _run(
+        str(EXAMPLES / "old.csv"),
+        str(EXAMPLES / "new.csv"),
+    )
+    assert json_result.returncode == 0, json_result.stderr
+    payload = json.loads(json_result.stdout)
+    assert "findings" in payload and "summary" in payload
+
+    markdown_result = _run(
+        str(EXAMPLES / "old.csv"),
+        str(EXAMPLES / "new.csv"),
+        "--format",
+        "markdown",
+    )
+    assert markdown_result.returncode == 0, markdown_result.stderr
+    assert "# Netlist diff" in markdown_result.stdout
+    assert "netlist.power_rail_reassigned" in markdown_result.stdout
+
+
+def test_cli_rejects_malformed_csv_with_nonzero_exit(tmp_path: Path) -> None:
+    bad = tmp_path / "bad.csv"
+    bad.write_text(
+        "refdes,pin,net,part_number,package,net_class\nU1,1,VIN,P,0603,power\n",
+        encoding="utf-8",
+    )
+
+    result = _run(
+        str(EXAMPLES / "old.csv"),
+        str(bad),
+        "--format",
+        "json",
+    )
+
+    assert result.returncode == 2
+    assert "missing required column" in result.stderr
+    assert result.stdout == ""
+
+
+def test_cli_rejects_missing_file_with_nonzero_exit(tmp_path: Path) -> None:
+    result = _run(
+        str(tmp_path / "does-not-exist.csv"),
+        str(EXAMPLES / "new.csv"),
+    )
+
+    assert result.returncode == 2
+    assert "Error:" in result.stderr

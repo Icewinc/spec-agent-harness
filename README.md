@@ -248,6 +248,22 @@ uv run pytest tests/test_dvt_regression.py -q
 uv run python scripts/build_demo_bundle.py
 ```
 
+## 硬件文本网表差异审查（v1.2）
+
+纯确定性插件，对两版标准化 CSV 网表做逐引脚比对，不调用模型、不联网。输入列（表头大小写不敏感）为 `refdes,pin,net,part_number,package,net_class,voltage`，每行表示一条「器件引脚 → 网络」连接。
+
+```bash
+uv run python scripts/netlist_diff.py examples/netlist-diff/old.csv examples/netlist-diff/new.csv --format json
+```
+
+输出三类核心 finding：
+
+- **电源轨冲突**：电源网络被改接、同名电源网络标称电压变化（hard）；
+- **未连接引脚**：已连接引脚变为空/`NC`（hard），新版新增未连接引脚（warn）；
+- **封装不兼容**：料号与封装同时变化（hard），仅封装变化（warn）。
+
+另有新增/删除器件、引脚增删和信号网络变更等 info 级记录，便于完整审计。差异是数据而非脚本失败，发现差异时退出码仍为 0；输入非法或文件不可读时返回非零。
+
 ## 目录结构
 
 ```text
