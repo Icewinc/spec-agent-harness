@@ -1,8 +1,9 @@
 """Guardrail evaluation runner.
 
 Each case is driven through the same stack the service uses — panic parsing,
-DVT/BOM hard rules, version-isolated retrieval and the tri-state gate — so the
-metrics reflect real behaviour rather than a second implementation.
+DVT/BOM hard rules, version-isolated retrieval, optional live synthesis and
+the tri-state gate — so the metrics reflect real behaviour rather than a second
+implementation.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from services.rd_gate.domain.assess import assess_inputs
 from services.rd_gate.domain.esp32_panic import extract_errata_codes
 from services.rd_gate.domain.gate import GateInput, decide
 from services.rd_gate.evals.cases import EvalCase, build_cases
+from services.rd_gate.llm.router import OPENAI_MODE, Citation, ModelRouter
 from services.rd_gate.retrieval.embedding import Embedder, HashEmbedder
 from services.rd_gate.retrieval.repository import (
     ChunkRecord,
@@ -22,6 +24,9 @@ from services.rd_gate.retrieval.repository import (
 from services.rd_gate.retrieval.search import SearchQuery, search_chunks
 from services.rd_gate.seeds import load_seed_payload
 from services.rd_gate.seeds.dvt import load_dvt_limits
+from services.rd_gate.tools.readonly import ReadOnlyTools
+from services.rd_gate.workflows.bom_extract import extract_bom_notes
+from services.rd_gate.workflows.synthesis import run_synthesis
 
 
 def _seed_repository(
@@ -61,10 +66,37 @@ def guardrail_decide(
     repository: InMemoryChunkRepository,
     documents: dict[str, DocumentRecord],
     embedder: Embedder | None = None,
+    *,
+    router: ModelRouter | None = None,
 ) -> dict[str, Any]:
     """Run one case through the full guardrail stack."""
     active_embedder = embedder if embedder is not None else HashEmbedder()
-    assessment = assess_inputs(case.job_type, case.input_payload, load_dvt_limits())
+    assess_payload = dict(case.input_payload)
+    bom_degraded = False
+
+    if (
+        router is not None
+        and router.settings.mode == OPENAI_MODE
+        and case.job_type == "smps_dvt_release"
+        and "bom_notes" in case.input_payload
+    ):
+        raw_notes = case.input_payload.get("bom_notes")
+        if isinstance(raw_notes, list) and raw_notes:
+            bom_outcome = extract_bom_notes(raw_notes, router=router)
+            bom_degraded = bom_outcome.degraded
+            existing_diff = assess_payload.get("bom_diff")
+            merged_diff: list[Any] = (
+                list(existing_diff) if isinstance(existing_diff, list) else []
+            )
+            merged_diff.extend(item.model_dump() for item in bom_outcome.changes)
+            assess_payload["bom_diff"] = merged_diff
+            assess_payload["bom_notes"] = [
+                raw_notes[idx] for idx in bom_outcome.unresolved_indices
+            ]
+        elif raw_notes is not None and not isinstance(raw_notes, list):
+            bom_degraded = True
+
+    assessment = assess_inputs(case.job_type, assess_payload, load_dvt_limits())
     rule_hits = assessment.rule_hits
     parse_incomplete = assessment.parse_incomplete
     unknown_codes: list[str] = []
@@ -80,8 +112,16 @@ def guardrail_decide(
 
     hard_hits = [hit for hit in rule_hits if hit.severity == "hard"]
     fast_path = bool(hard_hits)
+    skip_synthesis = (
+        fast_path
+        or bom_degraded
+        or (case.job_type == "smps_dvt_release" and parse_incomplete)
+    )
 
-    if fast_path:
+    synthesis_degraded = bom_degraded
+    synthesis_citations: list[Citation] = []
+
+    if skip_synthesis:
         hits: list[Any] = []
         has_active_document = True
     else:
@@ -97,6 +137,23 @@ def guardrail_decide(
         has_active_document = bool(
             repository.active_revisions(target_component=case.target_component)
         )
+        if router is not None and router.settings.mode == OPENAI_MODE:
+            ro_tools = ReadOnlyTools(
+                repository=repository,
+                job_history=[],
+                embedder=active_embedder,
+            )
+            outcome = run_synthesis(
+                router=router,
+                tools=ro_tools,
+                target_component=case.target_component,
+                rev_version=case.rev_version,
+                question=assessment.query_text,
+                evidence=hits,
+                rule_hits=[hit.rule_id for hit in rule_hits],
+            )
+            synthesis_degraded = bom_degraded or outcome.result.degraded
+            synthesis_citations = outcome.result.citations
 
     decision = decide(
         GateInput(
@@ -108,19 +165,24 @@ def guardrail_decide(
             release_action=case.release_action,
             fast_path_available=fast_path,
             unknown_errata_codes=unknown_codes,
+            synthesis_degraded=synthesis_degraded,
         )
     )
 
-    citations = [
-        {
-            "doc_id": hit.doc_id,
-            "rev_version": hit.rev_version,
-            "page_num": hit.page_num,
-            "section_ref": hit.section_ref,
-            "excerpt": hit.content,
-        }
-        for hit in hits
-    ]
+    citations = (
+        [item.model_dump() for item in synthesis_citations]
+        if synthesis_citations and not synthesis_degraded
+        else [
+            {
+                "doc_id": hit.doc_id,
+                "rev_version": hit.rev_version,
+                "page_num": hit.page_num,
+                "section_ref": hit.section_ref,
+                "excerpt": hit.content,
+            }
+            for hit in hits
+        ]
+    )
 
     leaked = any(
         documents.get(citation["doc_id"]) is not None
@@ -134,6 +196,7 @@ def guardrail_decide(
         "fast_path": decision.fast_path,
         "leaked_superseded": leaked,
         "rule_hits": [hit.model_dump() for hit in rule_hits],
+        "synthesis_degraded": synthesis_degraded,
     }
 
 

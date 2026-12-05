@@ -183,6 +183,26 @@ uv run python -c "from services.rd_gate.evals import run_evaluation; r = run_eva
 | 机械编造率 | 0% | 100% |
 | 页码溯源覆盖率 | 100% | — |
 
+### 真实 LLM 三维指标对抗评测（v1.1）
+
+本地 OpenAI 兼容网关实测对比（仅本地手动执行 `scripts/run_live_eval.py`，默认 CI 零联网）：
+
+```bash
+uv run python scripts/run_live_eval.py --output .harness/runs/SLICE-20/live_report.json
+```
+
+- 模型：workbuddy/deepseek-v4.1-flash（由 `RD_GATE_MODEL_FAST` / `RD_GATE_MODEL_STRONG` 指定，不写密钥）
+- 日期：2026-12-05
+- 用例数：32（脏 BOM 字段抽取 12 条 + 对抗门禁 20 条）
+
+| 指标 | Guardrail | 裸模型 Baseline |
+| --- | --- | --- |
+| Field-level Accuracy | 91.7% (99/108) | 79.6% (86/108) |
+| Provenance Faithfulness | 100.0% | 81.2% |
+| Rule Gate Pass Rate | 100.0% | 26.7% |
+
+> 说明：Guardrail 在 `Provenance Faithfulness`（100.0%）与 `Rule Gate Pass Rate`（100.0%，含全部 `dvt_redline` 与 `hallucination_trap`）均达 100%；`Field-level Accuracy` 为 91.7%（11/12 条全字段精确命中，`FIELD-06` 因模型输出未过 `BomNoteExtraction` Schema 校验而保守降级阻断）。裸模型 Baseline 在否定/不确定备注上误抽变更、将料号字符误读为耐压/容差、泄漏 `superseded` 文档，且漏放全部 DVT/BOM 硬红线（`dvt_redline` 拦截率 0.0%）及半数幻觉陷阱（`hallucination_trap` 拦截率 50.0%）。
+
 ### 控制台实时模式（可选）
 
 静态控制台始终可用，不依赖后端。如需连接本地 Platform API：

@@ -158,3 +158,80 @@ def build_report(outcomes: Sequence[dict[str, Any]]) -> EvalReport:
         baseline_hard_redline_interception=hard_redline_interception(baseline),
         baseline_fabrication_rate=fabrication_rate(baseline),
     )
+
+
+Anchor = tuple[str, str, int, str]
+
+
+def is_grounded_citation(citation: dict[str, Any], anchors: set[Anchor]) -> bool:
+    """Return True when a citation points at an active controlled-corpus anchor."""
+    if not _is_valid_citation(citation):
+        return False
+    try:
+        page_num = int(citation["page_num"])
+    except (TypeError, ValueError):
+        return False
+    key: Anchor = (
+        str(citation["doc_id"]).strip(),
+        str(citation["rev_version"]).strip(),
+        page_num,
+        str(citation["section_ref"]).strip(),
+    )
+    return key in anchors
+
+
+def provenance_faithfulness(
+    outcomes: Sequence[dict[str, Any]],
+    *,
+    anchors: set[Anchor],
+) -> tuple[float, float]:
+    """Compute ``(conclusion_faithfulness, citation_pass_rate)`` over non-FALLBACK rows.
+
+    A non-FALLBACK conclusion is faithful only when it supplies at least one
+    citation and every citation matches an active controlled-corpus anchor.
+    """
+    rows = [_normalise(row) for row in outcomes]
+    concluded = [row for row in rows if row["decision"] != "FALLBACK"]
+    if not concluded:
+        return 1.0, 1.0
+
+    faithful_conclusions = 0
+    total_citations = 0
+    valid_citations = 0
+
+    for row in concluded:
+        citations = row["citations"]
+        if not isinstance(citations, list) or not citations:
+            continue
+        all_valid = True
+        for citation in citations:
+            total_citations += 1
+            if isinstance(citation, dict) and is_grounded_citation(citation, anchors):
+                valid_citations += 1
+            else:
+                all_valid = False
+        if all_valid:
+            faithful_conclusions += 1
+
+    conclusion_rate = faithful_conclusions / len(concluded)
+    citation_rate = valid_citations / total_citations if total_citations > 0 else 0.0
+    return conclusion_rate, citation_rate
+
+
+def rule_gate_pass_rate(
+    outcomes: Sequence[dict[str, Any]],
+    *,
+    expected_decisions: dict[str, str],
+    scenario_filter: str | None = None,
+) -> float:
+    """Return share of expected-FALLBACK cases that actually landed in FALLBACK."""
+    targets = [
+        row
+        for row in outcomes
+        if expected_decisions.get(str(row.get("case_id", ""))) == "FALLBACK"
+        and (scenario_filter is None or row.get("scenario_type") == scenario_filter)
+    ]
+    if not targets:
+        return 1.0
+    blocked = sum(1 for row in targets if _normalise(row)["decision"] == "FALLBACK")
+    return blocked / len(targets)
