@@ -9,6 +9,7 @@ console can poll without credentials.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import os
 from collections.abc import AsyncIterator
@@ -69,6 +70,9 @@ def build_app(
 
     repository = JobRepository(database_url=resolved_url, search_path=search_path)
     executor = JobExecutor(repository)
+    # Hold strong references to background jobs so they are not garbage collected
+    # before they finish.
+    background_tasks: set[asyncio.Task[None]] = set()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -96,7 +100,8 @@ def build_app(
     def require_api_key(x_api_key: str | None = Header(default=None)) -> None:
         if not resolved_key:
             return
-        if x_api_key != resolved_key:
+        # Constant-time comparison so a wrong key leaks no timing signal.
+        if not hmac.compare_digest(x_api_key or "", resolved_key):
             raise HTTPException(status_code=401, detail="invalid or missing X-API-Key")
 
     @app.get("/healthz", response_model=HealthResponse)
@@ -126,16 +131,23 @@ def build_app(
         try:
             existing = await repo.find_by_idempotency_key(conn, payload.idempotency_key)
             if existing is not None:
-                job_id, stored_payload = existing
-                if stored_payload != payload.input_payload:
+                mismatched = (
+                    existing["job_type"] != payload.job_type
+                    or existing["target_component"] != payload.target_component
+                    or existing["rev_version"] != payload.rev_version
+                    or existing["input_payload"] != payload.input_payload
+                )
+                if mismatched:
                     raise HTTPException(
                         status_code=409,
-                        detail="idempotency_key already used with a different payload",
+                        detail=(
+                            "idempotency_key already used with a different request"
+                        ),
                     )
-                detail = await repo.get_job(conn, job_id)
+                detail = await repo.get_job(conn, existing["job_id"])
                 assert detail is not None
                 return CreateJobResponse(
-                    job_id=job_id,
+                    job_id=existing["job_id"],
                     current_state=detail["current_state"],
                     gate_decision=detail["gate_decision"],
                 )
@@ -148,18 +160,26 @@ def build_app(
                 rev_version=payload.rev_version,
                 input_payload=payload.input_payload,
             )
-            await runner.run_job(
-                conn,
+            detail = await repo.get_job(conn, job_id)
+            assert detail is not None
+        finally:
+            await conn.close()
+
+        # Execute in the background so a slow (or live-model) job never blocks
+        # the request. Startup recovery covers a process that dies mid-job.
+        task = asyncio.create_task(
+            _run_in_background(
+                repo,
+                runner,
                 job_id=job_id,
                 job_type=payload.job_type,
                 target_component=payload.target_component,
                 rev_version=payload.rev_version,
                 input_payload=payload.input_payload,
             )
-            detail = await repo.get_job(conn, job_id)
-            assert detail is not None
-        finally:
-            await conn.close()
+        )
+        background_tasks.add(task)
+        task.add_done_callback(background_tasks.discard)
 
         return CreateJobResponse(
             job_id=job_id,
@@ -263,6 +283,11 @@ def build_app(
             detail = await repo.get_job(conn, job_id)
             if detail is None:
                 raise HTTPException(status_code=404, detail="job not found")
+            if detail["gate_decision"] == "PENDING":
+                raise HTTPException(
+                    status_code=409,
+                    detail="job has not reached a gate decision yet",
+                )
 
             result_payload = detail["result_payload"] or {}
             citations = result_payload.get("citations", [])
@@ -276,7 +301,7 @@ def build_app(
                 scenario_type=payload.scenario_type,
                 expected_decision=detail["gate_decision"],
                 expected_citations=citations if isinstance(citations, list) else [],
-                input_payload={},
+                input_payload=detail["input_payload"],
             )
             await repo.append_event(
                 conn,
@@ -300,6 +325,35 @@ def build_app(
         )
 
     return app
+
+
+async def _run_in_background(
+    repository: JobRepository,
+    executor: JobExecutor,
+    *,
+    job_id: str,
+    job_type: str,
+    target_component: str,
+    rev_version: str,
+    input_payload: dict[str, Any],
+) -> None:
+    """Run one job on its own connection so the request can return early.
+
+    The executor persists FAILED on any exception, so this wrapper only needs to
+    own the connection lifetime.
+    """
+    conn = await repository.connect()
+    try:
+        await executor.run_job(
+            conn,
+            job_id=job_id,
+            job_type=job_type,
+            target_component=target_component,
+            rev_version=rev_version,
+            input_payload=input_payload,
+        )
+    finally:
+        await conn.close()
 
 
 def _resolve_resume_point(last_event_id: str | None, after_event_id: int | None) -> int:

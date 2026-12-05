@@ -92,6 +92,19 @@ def client(schema: str) -> Iterator[Any]:
         yield test_client
 
 
+def _await_terminal(client: Any, job_id: str, timeout: float = 10.0) -> dict[str, Any]:
+    """Poll until the background worker finishes the job."""
+    import time
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        body = client.get(f"/api/v1/jobs/{job_id}").json()
+        if body["current_state"] in {"COMPLETED", "FAILED"}:
+            return body
+        time.sleep(0.02)
+    raise AssertionError(f"job {job_id} did not reach a terminal state in {timeout}s")
+
+
 def _job_payload(**overrides: Any) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "idempotency_key": "key-001",
@@ -129,9 +142,9 @@ def test_create_job_returns_a_job_id_and_state(client: Any) -> None:
     assert response.status_code in (200, 201)
     body = response.json()
     assert body["job_id"]
-    # The worker runs the job to completion before answering, so the response
-    # already carries a terminal state rather than INIT.
-    assert body["current_state"] in {"COMPLETED", "FAILED"}
+    # Execution is asynchronous, so the response usually carries INIT; it may
+    # already be COMPLETED if the worker won the race.
+    assert body["current_state"] in {"INIT", "PARSE_INPUT", "COMPLETED"}
     assert body["gate_decision"] in {"PASS", "NEEDS_REVIEW", "FALLBACK", "PENDING"}
 
 
@@ -184,7 +197,7 @@ def test_job_runs_to_completion_with_events(client: Any) -> None:
     created = client.post("/api/v1/jobs", json=_job_payload())
     job_id = created.json()["job_id"]
 
-    body = client.get(f"/api/v1/jobs/{job_id}").json()
+    body = _await_terminal(client, job_id)
 
     assert body["current_state"] == "COMPLETED"
     assert body["gate_decision"] in {"PASS", "NEEDS_REVIEW", "FALLBACK"}
@@ -205,7 +218,7 @@ def test_sse_streams_job_events(client: Any) -> None:
 def test_sse_resumes_after_last_event_id(client: Any) -> None:
     created = client.post("/api/v1/jobs", json=_job_payload())
     job_id = created.json()["job_id"]
-    events = client.get(f"/api/v1/jobs/{job_id}").json()["events"]
+    events = _await_terminal(client, job_id)["events"]
     assert len(events) >= 2, "need at least two events to test resumption"
     resume_from = events[0]["event_id"]
 
@@ -232,7 +245,7 @@ def test_sse_resumes_after_last_event_id(client: Any) -> None:
 def test_sse_after_event_id_query_parameter_resumes(client: Any) -> None:
     created = client.post("/api/v1/jobs", json=_job_payload())
     job_id = created.json()["job_id"]
-    events = client.get(f"/api/v1/jobs/{job_id}").json()["events"]
+    events = _await_terminal(client, job_id)["events"]
     resume_from = events[0]["event_id"]
 
     with client.stream(
@@ -248,7 +261,7 @@ def test_review_records_decision_without_overwriting_gate_decision(
 ) -> None:
     created = client.post("/api/v1/jobs", json=_job_payload())
     job_id = created.json()["job_id"]
-    before = client.get(f"/api/v1/jobs/{job_id}").json()
+    before = _await_terminal(client, job_id)
 
     response = client.post(
         f"/api/v1/jobs/{job_id}/review",
@@ -261,7 +274,7 @@ def test_review_records_decision_without_overwriting_gate_decision(
     )
 
     assert response.status_code in (200, 201)
-    after = client.get(f"/api/v1/jobs/{job_id}").json()
+    after = _await_terminal(client, job_id)
     assert after["gate_decision"] == before["gate_decision"], (
         "human review must never rewrite the machine gate decision"
     )
@@ -275,6 +288,7 @@ def test_review_records_decision_without_overwriting_gate_decision(
 def test_review_can_promote_to_golden_case(client: Any, schema: str) -> None:
     created = client.post("/api/v1/jobs", json=_job_payload())
     job_id = created.json()["job_id"]
+    _await_terminal(client, job_id)
 
     response = client.post(
         f"/api/v1/jobs/{job_id}/review",
@@ -411,7 +425,7 @@ def test_dvt_job_reaches_a_decision(client: Any) -> None:
 
     created = client.post("/api/v1/jobs", json=payload)
     job_id = created.json()["job_id"]
-    body = client.get(f"/api/v1/jobs/{job_id}").json()
+    body = _await_terminal(client, job_id)
 
     assert body["current_state"] == "COMPLETED"
     assert body["gate_decision"] == "NEEDS_REVIEW", (
@@ -445,7 +459,7 @@ def test_dvt_hard_red_line_falls_back(client: Any) -> None:
 
     created = client.post("/api/v1/jobs", json=payload)
     job_id = created.json()["job_id"]
-    body = client.get(f"/api/v1/jobs/{job_id}").json()
+    body = _await_terminal(client, job_id)
 
     assert body["gate_decision"] == "FALLBACK"
     assert body["result_payload"]["fast_path"] is True
@@ -464,7 +478,7 @@ def test_incomplete_panic_log_falls_back(client: Any) -> None:
 
     created = client.post("/api/v1/jobs", json=payload)
     job_id = created.json()["job_id"]
-    body = client.get(f"/api/v1/jobs/{job_id}").json()
+    body = _await_terminal(client, job_id)
 
     assert body["gate_decision"] == "FALLBACK"
 
@@ -478,7 +492,7 @@ def test_unknown_component_version_falls_back(client: Any) -> None:
 
     created = client.post("/api/v1/jobs", json=payload)
     job_id = created.json()["job_id"]
-    body = client.get(f"/api/v1/jobs/{job_id}").json()
+    body = _await_terminal(client, job_id)
 
     assert body["gate_decision"] == "FALLBACK"
 
@@ -487,7 +501,7 @@ def test_events_are_immutable_and_ordered(client: Any) -> None:
     created = client.post("/api/v1/jobs", json=_job_payload())
     job_id = created.json()["job_id"]
 
-    events = client.get(f"/api/v1/jobs/{job_id}").json()["events"]
+    events = _await_terminal(client, job_id)["events"]
 
     ids = [event["event_id"] for event in events]
     assert ids == sorted(ids), "events must be returned in insertion order"
@@ -571,3 +585,118 @@ async def _iter_events(client: Any, job_id: str) -> AsyncIterator[str]:
     with client.stream("GET", f"/api/v1/jobs/{job_id}/events") as response:
         for line in response.iter_lines():
             yield line
+
+
+def test_unknown_errata_code_falls_back_via_api(client: Any) -> None:
+    """A fabricated errata code must be blocked by the online gate, not just evals."""
+    payload = _job_payload(
+        idempotency_key="key-unknown-code",
+        input_payload={
+            "raw_log": (
+                "Guru Meditation Error: Core 0 panic'ed (CPU-9.99). "
+                "Exception was unhandled.\n"
+                "Core 0 register dump:\n"
+                "PC      : 0x400e14ed  EXCCAUSE: 0x0000001d\n"
+                "EXCVADDR: 0x00000000\n\n"
+                "Backtrace: 0x400e14ed:0x3ffb5030\n"
+            ),
+            "chip_rev": "v3.0",
+            "idf_version": "v4.4.6",
+            "release_action": False,
+        },
+    )
+
+    created = client.post("/api/v1/jobs", json=payload)
+    job_id = created.json()["job_id"]
+    body = _await_terminal(client, job_id)
+
+    assert body["gate_decision"] == "FALLBACK"
+
+
+def test_same_key_different_job_type_conflicts(client: Any) -> None:
+    client.post("/api/v1/jobs", json=_job_payload())
+    changed = _job_payload(
+        job_type="smps_dvt_release",
+        target_component="LM5146",
+        rev_version="Rev A",
+        input_payload={"measurements": {}, "spec_rev": "x"},
+    )
+
+    response = client.post("/api/v1/jobs", json=changed)
+
+    assert response.status_code == 409
+
+
+def test_same_key_different_target_component_conflicts(client: Any) -> None:
+    client.post("/api/v1/jobs", json=_job_payload())
+    changed = _job_payload(target_component="LM5146")
+
+    response = client.post("/api/v1/jobs", json=changed)
+
+    assert response.status_code == 409
+
+
+def test_same_key_different_rev_version_conflicts(client: Any) -> None:
+    client.post("/api/v1/jobs", json=_job_payload())
+    changed = _job_payload(rev_version="v9.9")
+
+    response = client.post("/api/v1/jobs", json=changed)
+
+    assert response.status_code == 409
+
+
+def test_review_golden_case_stores_real_input_payload(client: Any, schema: str) -> None:
+    created = client.post("/api/v1/jobs", json=_job_payload())
+    job_id = created.json()["job_id"]
+    _await_terminal(client, job_id)
+    submitted = _job_payload()["input_payload"]
+
+    client.post(
+        f"/api/v1/jobs/{job_id}/review",
+        json={
+            "reviewer": "carol",
+            "decision": "APPROVED",
+            "correction_notes": "ok",
+            "promote_to_golden": True,
+            "scenario_type": "errata_hit",
+        },
+    )
+
+    import psycopg
+    import psycopg.sql as pgsql
+
+    async def fetch() -> dict[str, Any]:
+        conn = await psycopg.AsyncConnection.connect(DATABASE_URL, autocommit=True)
+        try:
+            await conn.execute(
+                pgsql.SQL("SET search_path TO {}, public").format(
+                    pgsql.Identifier(schema)
+                )
+            )
+            row = await (
+                await conn.execute(
+                    "SELECT input_payload FROM golden_cases WHERE source_job_id = %s",
+                    (job_id,),
+                )
+            ).fetchone()
+            return row[0] if row else {}
+        finally:
+            await conn.close()
+
+    stored = asyncio.run(fetch())
+    assert stored == submitted, "golden case must store the job's real input"
+
+
+def test_create_job_returns_before_execution_finishes(client: Any) -> None:
+    """POST must not block on execution; the job finishes in the background."""
+    response = client.post("/api/v1/jobs", json=_job_payload())
+
+    assert response.status_code in (200, 201)
+    body = response.json()
+    assert body["job_id"]
+    # It may already be COMPLETED if the worker won the race, but it must never
+    # be FAILED just because the request returned early.
+    assert body["current_state"] in {"INIT", "PARSE_INPUT", "COMPLETED"}
+
+    final = _await_terminal(client, body["job_id"])
+    assert final["current_state"] == "COMPLETED"

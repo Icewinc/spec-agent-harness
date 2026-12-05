@@ -229,3 +229,23 @@ def test_fallback_conclusions_are_never_counted_as_fabricated() -> None:
     ]
 
     assert fabrication_rate(outcomes) == 0.0
+
+
+def test_each_case_matches_its_expected_decision() -> None:
+    """Every case must actually reach the decision it declares.
+
+    Without this check the ``expected_decision`` field is decoration: the metric
+    assertions would pass even if a case behaved the opposite way.
+    """
+    report = run_evaluation()
+    expected = {case.case_id: case.expected_decision for case in build_cases()}
+
+    mismatches = [
+        (outcome.case_id, expected[outcome.case_id], outcome.guardrail_decision)
+        for outcome in report.outcomes
+        if outcome.guardrail_decision != expected[outcome.case_id]
+    ]
+
+    assert mismatches == [], (
+        f"cases did not reach their expected decision: {mismatches}"
+    )

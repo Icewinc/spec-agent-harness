@@ -842,7 +842,7 @@ wheels = [
 
 [[package]]
 name = "spec-agent-harness"
-version = "0.4.1"
+version = "1.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "pydantic" },

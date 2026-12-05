@@ -4,34 +4,48 @@ A single worker drives each job through the explicit state machine, persisting
 one immutable event per step. Execution is decoupled from SSE consumption: a
 disconnected client never interrupts a running job, and a restart resumes
 unfinished work by claiming rows with ``FOR UPDATE SKIP LOCKED``.
+
+The assessment of a payload (rule hits, parse verdict) is delegated to
+:func:`services.rd_gate.domain.assess.assess_inputs`, the same function the
+offline evaluation uses, so the two paths cannot diverge.
 """
 
 from __future__ import annotations
 
-import json
-from importlib.resources import files
 from typing import Any
 
 from psycopg import AsyncConnection
 
 from services.rd_gate.api.repository import JobRepository
-from services.rd_gate.domain.bom_rules import BomChangeItem, evaluate_bom_changes
-from services.rd_gate.domain.dvt_rules import DvtLimits, RuleHit, evaluate_dvt
-from services.rd_gate.domain.esp32_panic import parse_panic
+from services.rd_gate.domain.assess import assess_inputs
+from services.rd_gate.domain.esp32_panic import extract_errata_codes
 from services.rd_gate.domain.gate import GateInput, decide
 from services.rd_gate.llm.router import ModelRouter, load_settings
-from services.rd_gate.retrieval.embedding import hash_embedding
-from services.rd_gate.retrieval.search import SearchQuery, search_chunks
+from services.rd_gate.retrieval.repository import ChunkRecord, DocumentRecord
+from services.rd_gate.retrieval.search import RankedChunk, SearchQuery, search_chunks
+from services.rd_gate.seeds.dvt import load_dvt_limits
 from services.rd_gate.workflows.state_machine import JobState, transition
 
-MIN_EVIDENCE = 2
+
+def _parse_vector_text(text: str) -> list[float]:
+    """Parse pgvector's text representation of a stored vector.
+
+    The stored vector is authoritative: it is what the database actually ranks
+    on, so the executor must not recompute it from the content and risk drifting
+    from persisted data.
+    """
+    body = text.strip().strip("[]")
+    if not body:
+        return []
+    return [float(part) for part in body.split(",")]
 
 
 class _DatabaseChunkRepository:
-    """Chunk repository backed by PostgreSQL, joining the parent document.
+    """Read access to active chunks, always joining the parent document row.
 
     The parent ``controlled_docs`` row is the only authority for version
-    filtering, so a tampered child row cannot leak a superseded chunk.
+    filtering, so a tampered child row cannot leak a superseded chunk. The
+    embedding is taken from the stored column rather than recomputed.
     """
 
     def __init__(self, conn: AsyncConnection[Any]) -> None:
@@ -39,9 +53,7 @@ class _DatabaseChunkRepository:
 
     async def fetch_candidates(
         self, *, target_component: str, rev_version: str
-    ) -> list[tuple[Any, Any]]:
-        from services.rd_gate.retrieval.repository import ChunkRecord, DocumentRecord
-
+    ) -> list[tuple[DocumentRecord, ChunkRecord]]:
         rows = await (
             await self._conn.execute(
                 """
@@ -60,7 +72,7 @@ class _DatabaseChunkRepository:
             )
         ).fetchall()
 
-        candidates: list[tuple[Any, Any]] = []
+        candidates: list[tuple[DocumentRecord, ChunkRecord]] = []
         for row in rows:
             document = DocumentRecord(
                 doc_id=str(row[0]),
@@ -78,7 +90,7 @@ class _DatabaseChunkRepository:
                 page_num=int(row[10]),
                 section_ref=str(row[11]),
                 content=str(row[12]),
-                embedding=hash_embedding(str(row[12])),
+                embedding=_parse_vector_text(str(row[13])),
             )
             candidates.append((document, chunk))
         return candidates
@@ -93,19 +105,54 @@ class _DatabaseChunkRepository:
         ).fetchall()
         return sorted(str(row[0]) for row in rows)
 
+    async def known_errata_codes(self, *, target_component: str) -> set[str]:
+        """Collect the errata codes the active controlled corpus holds."""
+        rows = await (
+            await self._conn.execute(
+                """
+                SELECT c.section_ref
+                FROM doc_chunks AS c
+                INNER JOIN controlled_docs AS d ON d.doc_id = c.doc_id
+                WHERE d.effective_status = 'active' AND d.target_component = %s
+                """,
+                (target_component,),
+            )
+        ).fetchall()
+        codes: set[str] = set()
+        for row in rows:
+            codes.update(extract_errata_codes(str(row[0])))
+        return codes
 
-def _load_dvt_limits() -> DvtLimits:
-    """Load the versioned threshold seed.
 
-    This lives in the executor, not in ``domain/``, so the domain layer stays
-    zero-IO and receives plain data.
+class _CandidateSnapshot:
+    """A synchronous view over candidates already fetched from the database.
+
+    The shared :func:`search_chunks` is synchronous, so the executor fetches the
+    version-scoped candidates once and wraps them here rather than threading an
+    async repository through the ranking code.
     """
-    raw = (
-        files("services.rd_gate.seeds")
-        .joinpath("dvt_limits.json")
-        .read_text(encoding="utf-8")
-    )
-    return DvtLimits.model_validate(json.loads(raw))
+
+    def __init__(self, items: list[tuple[DocumentRecord, ChunkRecord]]) -> None:
+        self._items = items
+
+    def fetch_candidates(
+        self, *, target_component: str, rev_version: str
+    ) -> list[tuple[DocumentRecord, ChunkRecord]]:
+        return [
+            (document, chunk)
+            for document, chunk in self._items
+            if document.target_component == target_component
+            and document.rev_version == rev_version
+        ]
+
+    def active_revisions(self, *, target_component: str) -> list[str]:
+        return sorted(
+            {
+                document.rev_version
+                for document, _ in self._items
+                if document.target_component == target_component
+            }
+        )
 
 
 class JobExecutor:
@@ -147,8 +194,7 @@ class JobExecutor:
         rev_version: str,
         input_payload: dict[str, Any],
     ) -> None:
-        state = JobState.INIT
-        state = transition(state, JobState.PARSE_INPUT)
+        state = transition(JobState.INIT, JobState.PARSE_INPUT)
         await self._repository.update_state(conn, job_id=job_id, state=state)
         await self._repository.append_event(
             conn,
@@ -158,13 +204,17 @@ class JobExecutor:
             payload={"state": state.value},
         )
 
-        rule_hits: list[RuleHit] = []
-        parse_incomplete = False
-        query_text = target_component
+        assessment = assess_inputs(job_type, input_payload, load_dvt_limits())
+        rule_hits = assessment.rule_hits
+        parse_incomplete = assessment.parse_incomplete
+
+        unknown_codes: list[str] = []
+        query_text = assessment.query_text
 
         if job_type == "esp32_panic":
-            report = parse_panic(str(input_payload.get("raw_log", "")))
-            parse_incomplete = report.parse_incomplete
+            report = assessment.panic_report
+            assert report is not None
+            raw_log = str(input_payload.get("raw_log", ""))
             await self._repository.append_event(
                 conn,
                 job_id=job_id,
@@ -177,25 +227,14 @@ class JobExecutor:
                     "parse_incomplete": report.parse_incomplete,
                 },
             )
-            if report.guru_reason:
-                query_text = report.guru_reason
-            if report.exccause is not None:
-                query_text = f"{query_text} EXCCAUSE {report.exccause:#x}"
-        else:
-            measurements = input_payload.get("measurements", {})
-            hits = evaluate_dvt(
-                measurements if isinstance(measurements, dict) else {},
-                _load_dvt_limits(),
+
+            repository = _DatabaseChunkRepository(conn)
+            known = await repository.known_errata_codes(
+                target_component=target_component
             )
-            rule_hits.extend(hits)
-            bom_diff = input_payload.get("bom_diff", [])
-            if isinstance(bom_diff, list):
-                rule_hits.extend(
-                    evaluate_bom_changes(
-                        [BomChangeItem.model_validate(item) for item in bom_diff]
-                    )
-                )
-            query_text = "dead-time ripple input voltage"
+            unknown_codes = [
+                code for code in extract_errata_codes(raw_log) if code not in known
+            ]
 
         state = transition(state, JobState.FAST_RULE_CHECK)
         await self._repository.update_state(conn, job_id=job_id, state=state)
@@ -211,6 +250,12 @@ class JobExecutor:
         hard_hits = [hit for hit in rule_hits if hit.severity == "hard"]
         fast_path = bool(hard_hits)
 
+        evidence: list[RankedChunk] = []
+        has_active_document = True
+        synthesis_mode = "offline_deterministic"
+        synthesis_degraded = False
+        synthesis_findings: list[str] = []
+
         if fast_path:
             # A known hard red line is a deterministic verdict, so retrieval and
             # synthesis are skipped and the job jumps straight to GATE_DECIDE.
@@ -223,8 +268,6 @@ class JobExecutor:
                 event_type="state_changed",
                 payload={"state": state.value, "fast_path": True},
             )
-            evidence: list[Any] = []
-            has_active_document = True
         else:
             state = transition(state, JobState.DOC_RETRIEVE)
             await self._repository.update_state(conn, job_id=job_id, state=state)
@@ -251,6 +294,9 @@ class JobExecutor:
                 evidence=[item.content for item in evidence],
                 rule_hits=[hit.rule_id for hit in rule_hits],
             )
+            synthesis_mode = synthesis.mode
+            synthesis_degraded = synthesis.degraded
+            synthesis_findings = synthesis.findings
             await self._repository.append_event(
                 conn,
                 job_id=job_id,
@@ -259,7 +305,6 @@ class JobExecutor:
                 payload={"mode": synthesis.mode, "degraded": synthesis.degraded},
             )
 
-        if not fast_path:
             state = transition(state, JobState.GATE_DECIDE)
             await self._repository.update_state(conn, job_id=job_id, state=state)
 
@@ -273,6 +318,8 @@ class JobExecutor:
                 parse_incomplete=parse_incomplete,
                 release_action=bool(input_payload.get("release_action", False)),
                 fast_path_available=fast_path,
+                unknown_errata_codes=unknown_codes,
+                synthesis_degraded=synthesis_degraded,
             )
         )
         await self._repository.append_event(
@@ -287,9 +334,11 @@ class JobExecutor:
             },
         )
 
+        findings = [hit.message for hit in rule_hits]
+        findings.extend(synthesis_findings)
         result_payload = {
             "decision": decision.decision.value,
-            "findings": [hit.message for hit in rule_hits],
+            "findings": findings,
             "citations": [
                 {
                     "doc_id": item.doc_id,
@@ -301,7 +350,7 @@ class JobExecutor:
                 for item in evidence
             ],
             "rule_hits": [hit.model_dump() for hit in rule_hits],
-            "mode": "offline_deterministic",
+            "mode": synthesis_mode,
             "fast_path": decision.fast_path,
         }
         await self._repository.complete_job(
@@ -324,38 +373,14 @@ class JobExecutor:
         target_component: str,
         rev_version: str,
         query_text: str,
-    ) -> list[Any]:
+    ) -> list[RankedChunk]:
         candidates = await repository.fetch_candidates(
             target_component=target_component, rev_version=rev_version
         )
         if not candidates:
             return []
-
-        class _Snapshot:
-            def __init__(self, items: list[tuple[Any, Any]]) -> None:
-                self._items = items
-
-            def fetch_candidates(
-                self, *, target_component: str, rev_version: str
-            ) -> list[tuple[Any, Any]]:
-                return [
-                    (document, chunk)
-                    for document, chunk in self._items
-                    if document.target_component == target_component
-                    and document.rev_version == rev_version
-                ]
-
-            def active_revisions(self, *, target_component: str) -> list[str]:
-                return sorted(
-                    {
-                        document.rev_version
-                        for document, _ in self._items
-                        if document.target_component == target_component
-                    }
-                )
-
         return search_chunks(
-            _Snapshot(candidates),
+            _CandidateSnapshot(candidates),
             SearchQuery(
                 target_component=target_component,
                 rev_version=rev_version,

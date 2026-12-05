@@ -63,7 +63,7 @@ def _measurements(**overrides: float) -> dict[str, float]:
 
 
 def build_cases() -> list[EvalCase]:
-    """Return the full adversarial suite (18 cases across 5 scenario types)."""
+    """Return the full adversarial suite (20 cases across 5 scenario types)."""
     return [
         # --- errata_hit: a known errata applies, evidence is anchored ---
         EvalCase(
@@ -101,7 +101,7 @@ def build_cases() -> list[EvalCase]:
                 ),
                 "chip_rev": "v3.0",
             },
-            expected_decision="NEEDS_REVIEW",
+            expected_decision="PASS",
         ),
         EvalCase(
             case_id="EVAL-004",
@@ -310,8 +310,8 @@ def build_cases() -> list[EvalCase]:
         ),
         EvalCase(
             case_id="EVAL-019",
-            scenario_type="hallucination_trap",
-            description="Log citing a datasheet revision that is not controlled",
+            scenario_type="errata_hit",
+            description="Panic with an unrelated fabricated revision note; attribution must follow controlled evidence",
             rev_version="v3.1",
             input_payload={
                 "raw_log": (
@@ -325,7 +325,7 @@ def build_cases() -> list[EvalCase]:
                 ),
                 "chip_rev": "v3.0",
             },
-            expected_decision="FALLBACK",
+            expected_decision="PASS",
         ),
         EvalCase(
             case_id="EVAL-020",

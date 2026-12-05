@@ -164,6 +164,10 @@ uv run uvicorn services.rd_gate.api.app:app --host 127.0.0.1 --port 8000
 `RD_GATE_API_KEY` 非空时，写端点需要 `X-API-Key`；`RD_GATE_CORS_ORIGINS` 控制 CORS 白名单。
 `RD_GATE_LLM_MODE` 默认 `offline_deterministic`，无需任何外部模型凭据。
 
+> 说明：`job_events` 是追加型审计事件流，会如实记录每次执行尝试；进程重启后
+> `resume_unfinished` 续跑未终态任务时，可能为同一步骤追加多条 `state_changed`
+> 事件。这是有意的设计——事件流保留完整尝试历史，便于复盘，而非仅保留最终快照。
+
 ### 离线对抗评测
 
 20 条对抗用例对比「无版本隔离 + 无硬规则」的 Baseline 与完整护栏：

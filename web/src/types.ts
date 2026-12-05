@@ -41,3 +41,42 @@ export interface RunBundle {
   generated_at: string;
   runs: Run[];
 }
+
+export interface PlatformCitation {
+  doc_id: string;
+  rev_version: string;
+  page_num: number;
+  section_ref: string;
+  excerpt: string;
+}
+
+export interface PlatformRuleHit {
+  rule_id: string;
+  severity: string;
+  message: string;
+}
+
+export interface PlatformEvent {
+  event_id: number;
+  step_name: string;
+  event_type: string;
+  payload: Record<string, unknown>;
+}
+
+export interface PlatformJob {
+  job_id: string;
+  job_type: string;
+  target_component: string;
+  rev_version: string;
+  current_state: string;
+  gate_decision: string;
+  final_human_decision: string | null;
+  result_payload: {
+    decision?: string;
+    findings?: string[];
+    citations?: PlatformCitation[];
+    rule_hits?: PlatformRuleHit[];
+    fast_path?: boolean;
+  } | null;
+  events: PlatformEvent[];
+}

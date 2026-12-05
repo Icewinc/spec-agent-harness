@@ -81,7 +81,10 @@ redact_url() {
 
 prepare_database() {
     local database_url="$1"
-    if ! uv run python -m services.rd_gate.db.migrations --database-url "${database_url}" --seed; then
+    # Pass the DSN through the environment (not argv) and install the platform
+    # extra implicitly, so a fresh checkout works without a prior uv sync.
+    if ! RD_GATE_DATABASE_URL="${database_url}" uv run --extra platform \
+        python -m services.rd_gate.db.migrations --seed; then
         cat >&2 <<'EOF'
 Database preparation failed.
 Ensure PostgreSQL 16+ is reachable and the pgvector extension is available,
@@ -100,7 +103,7 @@ print_next_steps() {
     echo
     echo "Database ready (${mode}): ${safe_url}"
     echo
-    echo "After the API layer lands, start it with:"
+    echo "Start the API service with:"
     case "${mode}" in
         external)
             echo "  # RD_GATE_DATABASE_URL is already set in your environment/.env."

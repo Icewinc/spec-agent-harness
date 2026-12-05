@@ -292,6 +292,26 @@ def test_standard_part_change_without_rating_drop_passes() -> None:
     assert hits == []
 
 
+def test_degraded_synthesis_falls_back() -> None:
+    """A model answer that failed schema validation must block the gate."""
+    from services.rd_gate.domain.gate import GateInput, decide
+
+    decision = decide(
+        GateInput(
+            rule_hits=[],
+            evidence_count=3,
+            has_page_anchors=True,
+            has_active_document=True,
+            parse_incomplete=False,
+            release_action=False,
+            synthesis_degraded=True,
+        )
+    )
+
+    assert decision.decision is Decision.FALLBACK
+    assert any("schema" in reason.lower() for reason in decision.reasons)
+
+
 def test_uncontrolled_errata_code_falls_back() -> None:
     """A log naming an errata code the corpus does not hold must be blocked."""
     from services.rd_gate.domain.gate import GateInput, decide

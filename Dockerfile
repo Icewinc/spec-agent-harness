@@ -15,17 +15,17 @@ COPY pyproject.toml uv.lock README.md ./
 COPY src ./src
 COPY services ./services
 
-RUN pip install --no-cache-dir . \
-    && pip install --no-cache-dir "fastapi>=0.115" "uvicorn>=0.32" \
-       "psycopg[binary,pool]>=3.2"
+# Install the project with its platform extra so dependency versions live in
+# pyproject.toml only, never duplicated here.
+RUN pip install --no-cache-dir ".[platform]"
 
-# Bind to loopback inside the container; compose publishes the port.
-ENV RD_GATE_DATABASE_URL=postgresql://rd_gate@db:5432/rd_gate
-
+# The container must listen on all interfaces for the host to reach it through
+# the compose port mapping. Loopback exposure is enforced by docker-compose.yml
+# publishing 127.0.0.1:8000:8000, not by binding here.
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD python -c "import urllib.request,sys; \
 sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz').status==200 else 1)"
 
-CMD ["uvicorn", "services.rd_gate.api.app:app", "--host", "127.0.0.1", "--port", "8000"]
+CMD ["uvicorn", "services.rd_gate.api.app:app", "--host", "0.0.0.0", "--port", "8000"]

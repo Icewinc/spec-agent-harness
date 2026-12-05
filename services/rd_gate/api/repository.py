@@ -41,18 +41,32 @@ class JobRepository:
 
     async def find_by_idempotency_key(
         self, conn: AsyncConnection[Any], key: str
-    ) -> tuple[str, dict[str, Any]] | None:
-        """Return ``(job_id, input_payload)`` for an existing key, if any."""
+    ) -> dict[str, Any] | None:
+        """Return the existing job's request fields for an idempotency key.
+
+        Every field that identifies the request is returned so the caller can
+        reject a key reused with any different value, not just a different
+        payload.
+        """
         row = await (
             await conn.execute(
-                "SELECT job_id::text, input_payload FROM diagnose_jobs "
-                "WHERE idempotency_key = %s",
+                """
+                SELECT job_id::text, job_type, target_component, rev_version,
+                       input_payload
+                FROM diagnose_jobs WHERE idempotency_key = %s
+                """,
                 (key,),
             )
         ).fetchone()
         if row is None:
             return None
-        return str(row[0]), _as_dict(row[1])
+        return {
+            "job_id": str(row[0]),
+            "job_type": str(row[1]),
+            "target_component": str(row[2]),
+            "rev_version": str(row[3]),
+            "input_payload": _as_dict(row[4]),
+        }
 
     async def create_job(
         self,
@@ -186,7 +200,7 @@ class JobRepository:
                 """
                 SELECT job_id::text, job_type, target_component, rev_version,
                        current_state, gate_decision, final_human_decision,
-                       result_payload
+                       result_payload, input_payload
                 FROM diagnose_jobs WHERE job_id = %s
                 """,
                 (job_id,),
@@ -203,6 +217,7 @@ class JobRepository:
             "gate_decision": str(row[5]),
             "final_human_decision": None if row[6] is None else str(row[6]),
             "result_payload": None if row[7] is None else _as_dict(row[7]),
+            "input_payload": _as_dict(row[8]),
         }
 
     async def get_events(

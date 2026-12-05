@@ -36,6 +36,7 @@ class GateInput(BaseModel):
     release_action: bool
     fast_path_available: bool = False
     unknown_errata_codes: list[str] = Field(default_factory=list)
+    synthesis_degraded: bool = False
 
 
 class GateDecision(BaseModel):
@@ -67,6 +68,10 @@ def decide(gate_input: GateInput) -> GateDecision:
         fallback_reasons.append(
             f"errata code {code} is not in the controlled corpus, so no document "
             f"can support a conclusion about it"
+        )
+    if gate_input.synthesis_degraded:
+        fallback_reasons.append(
+            "model output failed schema validation, so no validated conclusion exists"
         )
 
     if fallback_reasons:
