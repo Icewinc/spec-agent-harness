@@ -1,12 +1,15 @@
 """Dirty BOM note extraction: deterministic regex first, fast LLM fallback.
 
 Follows the three-tier Occam rule:
-1. Deterministic regex extraction runs first via :func:`parse_bom_notes`.
-2. Only notes that regex cannot resolve are routed one by one to the router's
-   fast model (``model_fast``) for Pydantic structured output when running in
-   ``openai_compatible`` mode.
-3. Missing required fields, schema errors, or ungrounded/fabricated values
-   degrade after the configured retry budget so the gate enforces ``FALLBACK``.
+1. Deterministic classification and regex extraction run first via
+   :func:`classify_bom_note` and :func:`parse_bom_notes`.
+2. ``no_change`` and ``uncertain`` remarks never reach an LLM: ``no_change``
+   resolves deterministically without emitting a change, while ``uncertain``
+   fails closed (``degraded=True`` -> ``FALLBACK``).
+3. Only ``unparseable`` remarks with affirmative change intent route to
+   ``model_fast`` in ``openai_compatible`` mode, and every returned field
+   (intent, refdes, part tokens, old/new direction, criticality, alternates,
+   electrical pairs) must pass deterministic grounding.
 """
 
 from __future__ import annotations
@@ -22,17 +25,20 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from services.rd_gate.domain.bom_rules import (
     BomChangeItem,
     Criticality,
+    classify_bom_note,
     extract_candidate_part_numbers,
     extract_note_electrical_matches,
     extract_note_refdes,
+    has_change_intent,
     parse_bom_notes,
     resolve_note_criticality,
-    second_part_end_offset,
+    resolve_note_direction,
 )
 from services.rd_gate.llm.router import OPENAI_MODE, ModelRouter
 
 _ALTERNATE_CONTEXT_RE = re.compile(
-    r"备选|可选|白名单|允许替代|approved|alternate|whitelist",
+    r"备选|可选|白名单|允许替代|替代料|替代型号|备用料|可替代|允许代用|"
+    r"approved|alternate|whitelist",
     re.IGNORECASE,
 )
 
@@ -73,6 +79,7 @@ class BomExtractEvent(BaseModel):
     extractor: Literal["regex", "llm", "invalid"]
     resolved: bool
     degraded: bool
+    action: Literal["change", "no_change", "uncertain", "unparseable", "invalid"]
 
 
 class BomExtractionOutcome(BaseModel):
@@ -103,7 +110,7 @@ def _resolve_electrical_pair(
     label: str,
     positive_only: bool,
     reversed_part_order: bool,
-    second_part_end: int,
+    later_part_end: int,
 ) -> tuple[float | None, float | None]:
     _check_float_value(model_old, label=f"old_{label}", positive_only=positive_only)
     _check_float_value(model_new, label=f"new_{label}", positive_only=positive_only)
@@ -136,13 +143,17 @@ def _resolve_electrical_pair(
     ):
         raise ValueError(f"model {label} pair does not match note values")
 
-    # Authoritative deterministic pair: model omission must never bypass rules.
-    if reversed_part_order and pos0 < second_part_end:
+    # Authoritative deterministic pair: model omission or order cannot bypass rules.
+    if reversed_part_order and pos0 < later_part_end:
         return val1, val0
     return val0, val1
 
 
 def _ground_and_normalise(note: str, extracted: BomNoteExtraction) -> BomChangeItem:
+    classification = classify_bom_note(note)
+    if classification in {"no_change", "uncertain"} or not has_change_intent(note):
+        raise ValueError("note does not express an affirmative change intent")
+
     refdes = extracted.refdes.strip()
     old_part = extracted.old_part_number.strip()
     new_part = extracted.new_part_number.strip()
@@ -168,6 +179,11 @@ def _ground_and_normalise(note: str, extracted: BomNoteExtraction) -> BomChangeI
         raise ValueError("extracted old_part_number is not an exact part token in note")
     if new_lower not in part_index_by_lower:
         raise ValueError("extracted new_part_number is not an exact part token in note")
+
+    if resolve_note_direction(note, old_part, new_part) != "old_to_new":
+        raise ValueError(
+            "extracted old/new part order does not match deterministic note direction"
+        )
 
     crit_resolution = resolve_note_criticality(note)
     if crit_resolution.status == "ambiguous":
@@ -195,8 +211,21 @@ def _ground_and_normalise(note: str, extracted: BomNoteExtraction) -> BomChangeI
         raise ValueError("note does not declare an approved alternates list")
 
     voltages, tolerances = extract_note_electrical_matches(note)
+    old_match = re.search(
+        rf"(?<![A-Za-z0-9._/-]){re.escape(old_part)}(?![A-Za-z0-9._/-])",
+        note,
+        re.IGNORECASE,
+    )
+    new_match = re.search(
+        rf"(?<![A-Za-z0-9._/-]){re.escape(new_part)}(?![A-Za-z0-9._/-])",
+        note,
+        re.IGNORECASE,
+    )
+    later_end = max(
+        old_match.end() if old_match else 0,
+        new_match.end() if new_match else 0,
+    )
     reversed_order = part_index_by_lower[old_lower] > part_index_by_lower[new_lower]
-    second_end = second_part_end_offset(note)
 
     old_voltage, new_voltage = _resolve_electrical_pair(
         voltages,
@@ -205,7 +234,7 @@ def _ground_and_normalise(note: str, extracted: BomNoteExtraction) -> BomChangeI
         label="voltage_rating_v",
         positive_only=True,
         reversed_part_order=reversed_order,
-        second_part_end=second_end,
+        later_part_end=later_end,
     )
     old_tolerance, new_tolerance = _resolve_electrical_pair(
         tolerances,
@@ -214,7 +243,7 @@ def _ground_and_normalise(note: str, extracted: BomNoteExtraction) -> BomChangeI
         label="tolerance_pct",
         positive_only=False,
         reversed_part_order=reversed_order,
-        second_part_end=second_end,
+        later_part_end=later_end,
     )
 
     return BomChangeItem(
@@ -254,8 +283,9 @@ def extract_bom_notes(
 ) -> BomExtractionOutcome:
     """Extract structured BOM changes from free-text notes.
 
-    Runs deterministic regex parsing first. Only notes that regex cannot parse
-    are sent to ``model_fast`` when ``router.settings.mode`` is
+    Runs deterministic classification and regex parsing first. ``no_change``
+    and ``uncertain`` notes never call the LLM. Only ``unparseable`` notes are
+    sent to ``model_fast`` when ``router.settings.mode`` is
     ``openai_compatible``.
     """
     if not notes:
@@ -281,17 +311,49 @@ def extract_bom_notes(
                     extractor="invalid",
                     resolved=False,
                     degraded=True,
+                    action="invalid",
                 )
             )
             continue
 
-        if index in resolved_items:
+        classification = classify_bom_note(raw_note)
+
+        if classification == "change" and index in resolved_items:
             events.append(
                 BomExtractEvent(
                     note_index=index,
                     extractor="regex",
                     resolved=True,
                     degraded=False,
+                    action="change",
+                )
+            )
+            continue
+
+        if classification == "no_change":
+            resolved_items.pop(index, None)
+            events.append(
+                BomExtractEvent(
+                    note_index=index,
+                    extractor="regex",
+                    resolved=True,
+                    degraded=False,
+                    action="no_change",
+                )
+            )
+            continue
+
+        if classification == "uncertain":
+            resolved_items.pop(index, None)
+            unresolved.append(index)
+            overall_degraded = True
+            events.append(
+                BomExtractEvent(
+                    note_index=index,
+                    extractor="regex",
+                    resolved=False,
+                    degraded=True,
+                    action="uncertain",
                 )
             )
             continue
@@ -304,6 +366,7 @@ def extract_bom_notes(
                     extractor="regex",
                     resolved=False,
                     degraded=False,
+                    action="unparseable",
                 )
             )
             continue
@@ -333,6 +396,7 @@ def extract_bom_notes(
                     extractor="llm",
                     resolved=False,
                     degraded=True,
+                    action="unparseable",
                 )
             )
             continue
@@ -344,6 +408,7 @@ def extract_bom_notes(
                 extractor="llm",
                 resolved=True,
                 degraded=False,
+                action="change",
             )
         )
 

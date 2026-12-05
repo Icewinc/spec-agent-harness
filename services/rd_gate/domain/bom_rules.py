@@ -41,36 +41,49 @@ _PACKAGE_RE = re.compile(
     r"\d{4})\b"
 )
 _CRITICALITY_RE = re.compile(
-    r"(?P<neg>\b(?:non[-\s]+|not\s+(?:a\s+)?))?\b(?P<term>safety|key|standard)\b",
+    r"(?P<nonstd>\bnon[-\s]+standard\b)|"
+    r"(?P<neg>\b(?:non[-\s]+|not\s+(?:a\s+)?))?\b(?P<term>safety|key)\b|"
+    r"(?P<stdneg>\bnot\s+(?:a\s+)?)\b(?P<stdterm>standard)\b",
     re.IGNORECASE,
 )
 _CJK_CRITICALITY_RE = re.compile(
-    r"(?P<neg>非|不是|不属于|并非|不算|不属)?\s*(?P<term>安规件|安规|关键件|关键|普通件|普通)"
+    r"(?P<nonstd>非标件|非标)|"
+    r"(?P<neg>非|不是|不属于|并非|不算|不属)?\s*"
+    r"(?P<term>安规件|安规|安全件|安全|关键件|关键|普通件|普通)"
 )
 _TOLERANCE_RE = re.compile(r"±\s*(\d+(?:\.\d+)?)\s*%")
 _NOTE_TOLERANCE_RE = re.compile(r"(?:±|\+/-)\s*(\d+(?:\.\d+)?)\s*%")
 _CHANGE_INTENT_RE = re.compile(
-    r"换成|替换为|替代为|替换|替代|改为|改成|变更为|"
+    r"换成|换为|替换为|替换成|替换|替代为|替代成|替代|改为|改成|变更为|顶替|顶料|"
     r"\breplaced?\s+(?:by|with)\b|\breplaces?\b|\breplacing\b|->|→|=>",
     re.IGNORECASE,
 )
-_NEGATED_VERB_PREFIX_RE = re.compile(
-    r"(?:不|未|勿|无需|不用|不必|不要|并未|没有|暂不|暂无|切勿|严禁|禁止|不可|不能|"
-    r"do\s+not|don't|not|never|no|without)\s*$",
+_NO_CHANGE_PHRASE_RE = re.compile(
+    r"无需|不用|不必|不要|并未|没有|暂不|暂无|切勿|严禁|禁止|不可|不能|"
+    r"不会|不再|未曾|不需要|不打算|"
+    r"\b(?:do\s+not|don't|will\s+not|won't|not|never|no|without)\b",
     re.IGNORECASE,
 )
+_NO_CHANGE_SHORT_RE = re.compile(
+    r"(?<!不锈钢)(?<!不含铅)(?:不|没|未|无|勿|别)[一-鿿\s]{0,2}$"
+)
+_NO_CHANGE_STANDALONE_RE = re.compile(
+    r"仍用原料|仍使用原|沿用原|保持原|维持原|不作变更|未变更|无变更|不替换|无需替换"
+)
 _UNCERTAIN_CLAUSE_RE = re.compile(
-    r"待确认|需确认|是否|可能|或许|也许|如果|假如|假设|(?<![一-鿿])若|"
-    r"暂不|无需|不必|不要|并未|切勿|严禁|禁止|"
-    r"\b(?:whether|if|may|might|could|pending|do\s+not|don't|not|never|without)\b",
+    r"待确认|需确认|待定|待评估|尚未|待评审|是否|可能|或许|也许|如果|假如|假设|"
+    r"(?<![一-鿿])若(?!干)|"
+    r"\b(?:whether|if|may|might|could|pending)\b",
     re.IGNORECASE,
 )
 _CLAUSE_SPLIT_RE = re.compile(r"[,;，；。！？\n]")
 _INSTRUMENTAL_PREFIX_RE = re.compile(
-    r"(?:改用|采用|使用|用|以|拿)\s*$|(?:改用|采用|使用|用|以|拿)"
+    r"(?<![一-鿿])(?:改用|采用|使用|用|以|拿)"
+    r"(?:\s*(?:\d+(?:\.\d+)?\s*[Vv]|(?:±|\+/-)?\s*\d+(?:\.\d+)?\s*%|"
+    r"新料|新器件|新件|新|替代料|料号|器件|的|[：:]))*\s*$"
 )
 _NEW_TO_OLD_BETWEEN_RE = re.compile(
-    r"(?:替换掉?|替代|取代|顶替)(?![为成])|\breplaces\b|\breplacing\b",
+    r"(?:替换掉?|替代|取代|顶替|顶料)(?![为成])|\breplaces\b|\breplacing\b",
     re.IGNORECASE,
 )
 _OLD_TO_NEW_BETWEEN_RE = re.compile(
@@ -83,11 +96,17 @@ _ARROW_RE = re.compile(r"->|→|=>|换成|改为|改成")
 _CRITICALITY_ALIASES: dict[str, Criticality] = {
     "安规件": "safety",
     "安规": "safety",
+    "安全件": "safety",
+    "安全": "safety",
     "关键件": "key",
     "关键": "key",
     "普通件": "standard",
     "普通": "standard",
+    "非标件": "standard",
+    "非标": "standard",
 }
+
+NoteClassification = Literal["change", "no_change", "uncertain", "unparseable"]
 
 
 class BomChangeItem(BaseModel):
@@ -208,15 +227,23 @@ def _clause_prefix_before(text: str, pos: int) -> str:
     return text[max(last_sep, 0) : pos]
 
 
+def _has_no_change_prefix(clause_prefix: str) -> bool:
+    if _NO_CHANGE_PHRASE_RE.search(clause_prefix):
+        return True
+    return bool(_NO_CHANGE_SHORT_RE.search(clause_prefix))
+
+
 def _is_negated_or_uncertain_at(text: str, pos: int) -> bool:
     clause_prefix = _clause_prefix_before(text, pos)
-    if _NEGATED_VERB_PREFIX_RE.search(clause_prefix):
+    if _UNCERTAIN_CLAUSE_RE.search(clause_prefix):
         return True
-    return bool(_UNCERTAIN_CLAUSE_RE.search(clause_prefix))
+    return _has_no_change_prefix(clause_prefix)
 
 
 def has_change_intent(text: str) -> bool:
     """Return True when the note expresses an affirmative part change."""
+    if _UNCERTAIN_CLAUSE_RE.search(_mask_note_spans(text)):
+        return False
     affirmative = False
     for match in _CHANGE_INTENT_RE.finditer(text):
         token = match.group(0)
@@ -230,6 +257,47 @@ def has_change_intent(text: str) -> bool:
     return affirmative
 
 
+def classify_bom_note(note: str) -> NoteClassification:
+    """Classify a BOM remark deterministically before or after LLM extraction."""
+    if not isinstance(note, str) or not note.strip():
+        return "unparseable"
+
+    masked = _mask_note_spans(note)
+    if _UNCERTAIN_CLAUSE_RE.search(masked):
+        return "uncertain"
+
+    saw_no_change = bool(_NO_CHANGE_STANDALONE_RE.search(masked))
+    saw_affirmative = False
+    for match in _CHANGE_INTENT_RE.finditer(note):
+        token = match.group(0)
+        clause_prefix = _clause_prefix_before(note, match.start())
+        if _has_no_change_prefix(clause_prefix):
+            if token not in {"->", "→", "=>"}:
+                saw_no_change = True
+            continue
+        saw_affirmative = True
+
+    if saw_no_change and not saw_affirmative:
+        return "no_change"
+    if saw_no_change and _NO_CHANGE_STANDALONE_RE.search(masked):
+        return "no_change"
+    # Even if a trailing "60V->30V" arrow matched, a negated verb cancels change.
+    if saw_no_change:
+        non_arrow_affirmative = False
+        for match in _CHANGE_INTENT_RE.finditer(note):
+            if match.group(0) in {"->", "→", "=>"}:
+                continue
+            if not _has_no_change_prefix(_clause_prefix_before(note, match.start())):
+                non_arrow_affirmative = True
+        if not non_arrow_affirmative:
+            return "no_change"
+
+    if parse_bom_note(note) is not None:
+        return "change"
+
+    return "unparseable"
+
+
 def resolve_note_criticality(text: str) -> CriticalityResolution:
     """Resolve criticality deterministically, rejecting negations and conflicts."""
     masked = _mask_note_spans(text)
@@ -237,7 +305,19 @@ def resolve_note_criticality(text: str) -> CriticalityResolution:
     negated: set[Criticality] = set()
 
     for match in _CRITICALITY_RE.finditer(masked):
-        level = _normalise_criticality(match.group("term"))
+        if match.group("nonstd"):
+            positive.add("standard")
+            continue
+        if match.group("stdterm"):
+            if match.group("stdneg"):
+                negated.add("standard")
+            else:
+                positive.add("standard")
+            continue
+        term = match.group("term")
+        if term is None:
+            continue
+        level = _normalise_criticality(term)
         if level is None:
             continue
         if match.group("neg"):
@@ -246,7 +326,13 @@ def resolve_note_criticality(text: str) -> CriticalityResolution:
             positive.add(level)
 
     for match in _CJK_CRITICALITY_RE.finditer(masked):
-        level = _normalise_criticality(match.group("term"))
+        if match.group("nonstd"):
+            positive.add("standard")
+            continue
+        term = match.group("term")
+        if term is None:
+            continue
+        level = _normalise_criticality(term)
         if level is None:
             continue
         if match.group("neg"):
@@ -259,6 +345,45 @@ def resolve_note_criticality(text: str) -> CriticalityResolution:
     if len(positive) == 1:
         return CriticalityResolution(status="resolved", value=next(iter(positive)))
     return CriticalityResolution(status="none")
+
+
+def resolve_note_direction(
+    note: str, a: str, b: str
+) -> Literal["old_to_new", "new_to_old"] | None:
+    """Resolve substitution direction between part tokens ``a`` and ``b`` in ``note``.
+
+    Returns ``"old_to_new"`` when the note deterministically states ``a`` is
+    replaced by ``b``, ``"new_to_old"`` when ``a`` replaces ``b``, and ``None``
+    when either token is missing/duplicated or direction is ambiguous.
+    """
+    a_lower = a.strip().lower()
+    b_lower = b.strip().lower()
+    if not a_lower or not b_lower or a_lower == b_lower:
+        return None
+
+    spans_a: list[tuple[int, int]] = []
+    spans_b: list[tuple[int, int]] = []
+    for start, end, token in _candidate_part_matches(note):
+        lowered = token.lower()
+        if lowered == a_lower:
+            spans_a.append((start, end))
+        elif lowered == b_lower:
+            spans_b.append((start, end))
+
+    if len(spans_a) != 1 or len(spans_b) != 1:
+        return None
+
+    span_a = spans_a[0]
+    span_b = spans_b[0]
+    if span_a[0] < span_b[0]:
+        return _resolve_part_direction(note, span_a, span_b)
+
+    reversed_dir = _resolve_part_direction(note, span_b, span_a)
+    if reversed_dir == "old_to_new":
+        return "new_to_old"
+    if reversed_dir == "new_to_old":
+        return "old_to_new"
+    return None
 
 
 def _resolve_part_direction(

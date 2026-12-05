@@ -16,12 +16,14 @@ import pytest
 from services.rd_gate.domain.assess import assess_inputs
 from services.rd_gate.domain.bom_rules import (
     BomChangeItem,
+    classify_bom_note,
     evaluate_bom_changes,
     extract_bom_fields,
     extract_candidate_part_numbers,
     has_change_intent,
     parse_bom_note,
     parse_bom_notes,
+    resolve_note_direction,
 )
 from services.rd_gate.domain.dvt_rules import DvtLimits, RuleHit, evaluate_dvt
 from services.rd_gate.domain.gate import (
@@ -706,3 +708,85 @@ def test_parse_bom_note_handles_english_active_replaces_and_rejects_ambiguous() 
 
     ambiguous = parse_bom_note("Q1 A1B2C3 替换 D4E5F6")
     assert ambiguous is None
+
+
+@pytest.mark.parametrize(
+    ("note", "expected_class"),
+    [
+        ("Q1 原 IPB017N06N3G 不会替换 IPB017N03N3G", "no_change"),
+        ("Q1 原 IPB017N06N3G 不再替换 IPB017N03N3G", "no_change"),
+        ("Q1 原 IPB017N06N3G 未曾替换 IPB017N03N3G", "no_change"),
+        ("Q1 原 IPB017N06N3G 不需要替换 IPB017N03N3G", "no_change"),
+        ("Q1 原 IPB017N06N3G 不打算替换 IPB017N03N3G", "no_change"),
+        ("Q1 原 IPB017N06N3G 没换成 IPB017N03N3G", "no_change"),
+        ("Q1 原 IPB017N06N3G 无替换 IPB017N03N3G", "no_change"),
+        ("Q1 原 IPB017N06N3G 不必替换 IPB017N03N3G", "no_change"),
+        ("Q1 原 IPB017N06N3G 勿替换为 IPB017N03N3G", "no_change"),
+        ("Q1 原 IPB017N06N3G 别换成 IPB017N03N3G", "no_change"),
+        ("Q1 变更待定，原 IPB017N06N3G 替换 IPB017N03N3G", "uncertain"),
+        ("Q1 替代方案待评估：IPB017N06N3G -> IPB017N03N3G", "uncertain"),
+        ("Q1 原 IPB017N06N3G 尚未替换为 IPB017N03N3G", "uncertain"),
+        ("Q1 原 IPB017N06N3G 待评审是否换成 IPB017N03N3G", "uncertain"),
+    ],
+)
+def test_classify_bom_note_expanded_negation_and_uncertainty(
+    note: str, expected_class: str
+) -> None:
+    assert classify_bom_note(note) == expected_class
+    assert parse_bom_note(note) is None
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "不锈钢外壳，Q1 原 IPB017N06N3G 换成 IPB017N03N3G",
+        "不含铅工艺，Q1 原 IPB017N06N3G 换成 IPB017N03N3G",
+        "Q1 领料若干，原 IPB017N06N3G 换成 IPB017N03N3G",
+    ],
+)
+def test_materials_and_ruogan_do_not_false_trigger_negation(note: str) -> None:
+    assert classify_bom_note(note) == "change"
+    item = parse_bom_note(note)
+    assert item is not None
+    assert item.old_part_number == "IPB017N06N3G"
+    assert item.new_part_number == "IPB017N03N3G"
+
+
+def test_criticality_safety_alias_non_standard_and_negated_safety() -> None:
+    safety_note = parse_bom_note("F1 安全件 FUSE-250V-5A 替换为 FUSE-250V-3A")
+    assert safety_note is not None
+    assert safety_note.criticality == "safety"
+
+    non_std_cn = parse_bom_note("Q1 非标件 A1B2C3 换成 D4E5F6")
+    assert non_std_cn is not None
+    assert non_std_cn.criticality == "standard"
+
+    non_std_en = parse_bom_note("Q1 non-standard A1B2C3 replaced by D4E5F6")
+    assert non_std_en is not None
+    assert non_std_en.criticality == "standard"
+
+    assert parse_bom_note("F1 非安全 FUSE-250V-5A 替换为 FUSE-250V-3A") is None
+    assert parse_bom_note("F1 not safety FUSE-250V-5A replaced by FUSE-250V-3A") is None
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "Q1 不用 A1B2C3 替换 D4E5F6",
+        "Q1 可以 A1B2C3 替换 D4E5F6",
+        "Q1 备用 A1B2C3 替换 D4E5F6",
+        "Q1 以后 A1B2C3 替换 D4E5F6",
+    ],
+)
+def test_instrumental_prefix_does_not_match_false_substrings(note: str) -> None:
+    assert parse_bom_note(note) is None
+
+
+def test_resolve_note_direction_checks_exact_token_spans() -> None:
+    note = "库存 A0B1C2，Q1 用 30V 新料 D4E5F6 替换 60V 旧料 A1B2C3"
+    assert resolve_note_direction(note, "A1B2C3", "D4E5F6") == "old_to_new"
+    assert resolve_note_direction(note, "D4E5F6", "A1B2C3") == "new_to_old"
+    assert (
+        resolve_note_direction("库存 A0B1C2，Q1 A1B2C3 替换 D4E5F6", "A1B2C3", "D4E5F6")
+        is None
+    )

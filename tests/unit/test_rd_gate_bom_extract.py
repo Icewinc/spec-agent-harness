@@ -17,7 +17,11 @@ from services.rd_gate.llm.router import (
     TransportHttpError,
 )
 from services.rd_gate.retrieval.embedding import HashEmbedder
-from services.rd_gate.workflows.bom_extract import BomNoteExtraction, extract_bom_notes
+from services.rd_gate.workflows.bom_extract import (
+    BomNoteExtraction,
+    _ground_and_normalise,
+    extract_bom_notes,
+)
 from services.rd_gate.workflows.executor import JobExecutor
 from services.rd_gate.workflows.state_machine import JobState
 
@@ -73,6 +77,7 @@ def test_regex_fast_path_skips_llm_even_in_openai_mode() -> None:
             "extractor": "regex",
             "resolved": True,
             "degraded": False,
+            "action": "change",
         }
     ]
 
@@ -102,6 +107,7 @@ def test_offline_mode_leaves_unparseable_note_unresolved_without_network() -> No
             "extractor": "regex",
             "resolved": True,
             "degraded": False,
+            "action": "change",
         },
         {
             "stage": "bom_extract",
@@ -109,6 +115,7 @@ def test_offline_mode_leaves_unparseable_note_unresolved_without_network() -> No
             "extractor": "regex",
             "resolved": False,
             "degraded": False,
+            "action": "unparseable",
         },
     ]
 
@@ -138,7 +145,7 @@ def test_openai_mode_routes_only_unresolved_notes_to_fast_model() -> None:
     outcome = extract_bom_notes(
         [
             "F1 安规件 FUSE-250V-5A 替换为 FUSE-250V-3A",
-            "关键件 Q2 试产实际贴装 IPB017N03N3G 顶料原方案 IPB017N06N3G（60V 降为 30V）",
+            "库存 A0B1C2，关键件 Q2 用 30V 新料 IPB017N03N3G 替换 60V 旧料 IPB017N06N3G",
         ],
         router=router,
     )
@@ -207,6 +214,7 @@ def test_llm_bom_extract_retries_and_degrades_on_invalid_or_fabricated_output(
             "extractor": "llm",
             "resolved": False,
             "degraded": True,
+            "action": "unparseable",
         }
     ]
 
@@ -340,6 +348,7 @@ def test_executor_bom_extract_failure_skips_synthesis_and_falls_back() -> None:
                 "extractor": "llm",
                 "resolved": False,
                 "degraded": True,
+                "action": "unparseable",
             },
         }
     ]
@@ -446,7 +455,7 @@ def test_bom_llm_grounding_rejects_bypass_and_fabrication(
 
 
 def test_bom_llm_omitted_voltage_uses_authoritative_deterministic_pair() -> None:
-    note = "关键件 Q2 用 30V 新料 D4E5F6 顶替 60V 旧料 A1B2C3"
+    note = "库存 A0B1C2，关键件 Q2 用 30V 新料 D4E5F6 替换 60V 旧料 A1B2C3"
     payload = json.dumps(
         {
             "refdes": "Q2",
@@ -525,6 +534,7 @@ def test_blank_and_non_string_notes_mark_invalid_not_llm() -> None:
             "extractor": "invalid",
             "resolved": False,
             "degraded": True,
+            "action": "invalid",
         },
         {
             "stage": "bom_extract",
@@ -532,6 +542,7 @@ def test_blank_and_non_string_notes_mark_invalid_not_llm() -> None:
             "extractor": "invalid",
             "resolved": False,
             "degraded": True,
+            "action": "invalid",
         },
     ]
 
@@ -592,7 +603,9 @@ def test_executor_runs_live_bom_extract_off_event_loop_and_persists_events() -> 
                 "measurements": nominal,
                 "spec_rev": "Rev A",
                 "release_action": True,
-                "bom_notes": ["Q2 用 30V 新料 D4E5F6 顶替 60V 旧料 A1B2C3"],
+                "bom_notes": [
+                    "库存 A0B1C2，Q2 用 30V 新料 D4E5F6 替换 60V 旧料 A1B2C3"
+                ],
             },
         )
         await ticker_task
@@ -611,3 +624,324 @@ def test_executor_runs_live_bom_extract_off_event_loop_and_persists_events() -> 
         and ev["payload"].get("resolved") is True
         for ev in repo.events
     )
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "Q1 原 IPB017N06N3G 无需替换 IPB017N03N3G",
+        "Q1 原 IPB017N06N3G 不换成 IPB017N03N3G",
+        "Q1 原 IPB017N06N3G 不会替换 IPB017N03N3G",
+        "Q1 原 IPB017N06N3G 不再替换 IPB017N03N3G",
+        "Q1 原 IPB017N06N3G 未曾替换 IPB017N03N3G",
+        "Q1 原 IPB017N06N3G 不需要替换 IPB017N03N3G",
+        "Q1 原 IPB017N06N3G 没换成 IPB017N03N3G",
+        "Q1 原 IPB017N06N3G 无替换 IPB017N03N3G",
+        "Q1 原 IPB017N06N3G 不必替换 IPB017N03N3G",
+        "Q1 原 IPB017N06N3G 勿替换为 IPB017N03N3G",
+        "Q1 原 IPB017N06N3G 别换成 IPB017N03N3G",
+        "Q1 仍用原料 IPB017N06N3G",
+    ],
+)
+def test_live_mode_no_change_never_calls_llm_and_never_degrades(note: str) -> None:
+    def fail_if_called(req: HttpRequest) -> str:
+        raise AssertionError(f"no_change note must not invoke LLM: {note}")
+
+    router = ModelRouter(_settings(mode="openai_compatible"), transport=fail_if_called)
+    outcome = extract_bom_notes([note], router=router)
+
+    assert outcome.degraded is False
+    assert outcome.changes == []
+    assert outcome.unresolved_indices == []
+    assert [ev.model_dump() for ev in outcome.events] == [
+        {
+            "stage": "bom_extract",
+            "note_index": 0,
+            "extractor": "regex",
+            "resolved": True,
+            "degraded": False,
+            "action": "no_change",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "Q1 待确认是否将 IPB017N06N3G 替换为 IPB017N03N3G",
+        "Q1 变更待定，原 IPB017N06N3G 替换 IPB017N03N3G",
+        "Q1 替代方案待评估：IPB017N06N3G -> IPB017N03N3G",
+        "Q1 原 IPB017N06N3G 尚未替换为 IPB017N03N3G",
+        "Q1 原 IPB017N06N3G 待评审是否换成 IPB017N03N3G",
+        "可能将 Q1 原 IPB017N06N3G 换成 IPB017N03N3G",
+        "如果 Q1 原 IPB017N06N3G 换成 IPB017N03N3G",
+        "若 Q1 原 IPB017N06N3G 改为 IPB017N03N3G",
+    ],
+)
+def test_live_mode_uncertain_never_calls_llm_and_always_degrades(note: str) -> None:
+    def fail_if_called(req: HttpRequest) -> str:
+        raise AssertionError(f"uncertain note must not invoke LLM: {note}")
+
+    router = ModelRouter(_settings(mode="openai_compatible"), transport=fail_if_called)
+    outcome = extract_bom_notes([note], router=router)
+
+    assert outcome.degraded is True
+    assert outcome.changes == []
+    assert outcome.unresolved_indices == [0]
+    assert [ev.model_dump() for ev in outcome.events] == [
+        {
+            "stage": "bom_extract",
+            "note_index": 0,
+            "extractor": "regex",
+            "resolved": False,
+            "degraded": True,
+            "action": "uncertain",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "Q1 原 IPB017N06N3G 不会替换 IPB017N03N3G",
+        "Q1 变更待定，IPB017N06N3G 换成 IPB017N03N3G",
+        "Q1 检查散热片装配位置",
+    ],
+)
+def test_ground_and_normalise_rejects_non_affirmative_notes(note: str) -> None:
+    extracted = BomNoteExtraction(
+        refdes="Q1",
+        old_part_number="IPB017N06N3G",
+        new_part_number="IPB017N03N3G",
+    )
+    with pytest.raises(ValueError):
+        _ground_and_normalise(note, extracted)
+
+
+def test_live_executor_full_path_with_no_change_and_uncertain_notes() -> None:
+    nominal = {
+        "pwm_freq_khz": 100.0,
+        "dead_time_ns": 150.0,
+        "adc_vout_offset_mv": 3.2,
+        "output_ripple_mvpp": 62.0,
+        "full_load_efficiency_pct": 93.2,
+        "load_regulation_pct": 0.35,
+        "transient_overshoot_pct": 2.4,
+        "ocp_trip_pct": 120.0,
+        "mosfet_temp_rise_c": 37.5,
+        "hipot_leakage_ma": 0.28,
+    }
+    embedder = HashEmbedder()
+    vec_a = "[" + ",".join(str(x) for x in embedder.embed_one("dead-time ripple")) + "]"
+    vec_b = (
+        "[" + ",".join(str(x) for x in embedder.embed_one("input voltage VIN")) + "]"
+    )
+
+    class _Lm5146Conn:
+        async def execute(
+            self, query: str, params: tuple[Any, ...] = ()
+        ) -> _FakeCursor:
+            if "SELECT DISTINCT rev_version" in query:
+                return _FakeCursor([("Rev A",)])
+            return _FakeCursor(
+                [
+                    (
+                        "lm5146-datasheet-rev-a",
+                        "LM5146",
+                        "datasheet",
+                        "Rev A",
+                        "active",
+                        "c1",
+                        "lm5146-datasheet-rev-a",
+                        "LM5146",
+                        "Rev A",
+                        "datasheet",
+                        1,
+                        "1 Features",
+                        "14-ns adaptive dead-time control and low ripple",
+                        vec_a,
+                    ),
+                    (
+                        "lm5146-datasheet-rev-a",
+                        "LM5146",
+                        "datasheet",
+                        "Rev A",
+                        "active",
+                        "c2",
+                        "lm5146-datasheet-rev-a",
+                        "LM5146",
+                        "Rev A",
+                        "datasheet",
+                        6,
+                        "7.1 Absolute Maximum Ratings",
+                        "Input voltage VIN: -0.3 V to 100 V.",
+                        vec_b,
+                    ),
+                ]
+            )
+
+    def synthesis_only_transport(req: HttpRequest) -> str:
+        assert req.body["model"] != "fast-test", (
+            "no_change/uncertain must not call fast LLM"
+        )
+        return _openai_envelope(
+            json.dumps(
+                {
+                    "findings": ["No BOM change; DVT metrics nominal."],
+                    "citations": [
+                        {
+                            "doc_id": "lm5146-datasheet-rev-a",
+                            "rev_version": "Rev A",
+                            "page_num": 1,
+                            "section_ref": "1 Features",
+                            "excerpt": "14-ns adaptive dead-time control and low ripple",
+                        }
+                    ],
+                }
+            )
+        )
+
+    # 1) no_change note only -> must not degrade to FALLBACK
+    repo_ok = _FakeJobRepository()
+    router_ok = ModelRouter(
+        _settings(mode="openai_compatible"), transport=synthesis_only_transport
+    )
+    executor_ok = JobExecutor(repo_ok, embedder=embedder, router=router_ok)  # type: ignore[arg-type]
+    asyncio.run(
+        executor_ok.run_job(
+            _Lm5146Conn(),  # type: ignore[arg-type]
+            job_id="job-no-change",
+            job_type="smps_dvt_release",
+            target_component="LM5146",
+            rev_version="Rev A",
+            input_payload={
+                "measurements": nominal,
+                "spec_rev": "Rev A",
+                "release_action": True,
+                "bom_notes": ["Q1 原 IPB017N06N3G 不会替换 IPB017N03N3G"],
+            },
+        )
+    )
+    assert repo_ok.failed_reason is None
+    assert repo_ok.completed is not None
+    assert repo_ok.completed["gate_decision"] == "NEEDS_REVIEW"
+    assert JobState.DOC_RETRIEVE in repo_ok.states
+    assert any(
+        ev["step_name"] == "PARSE_INPUT" and ev["payload"].get("action") == "no_change"
+        for ev in repo_ok.events
+    )
+
+    # 2) uncertain note -> must never call fast OR strong LLM, skips synthesis and FALLBACK
+    def forbid_all_llm(req: HttpRequest) -> str:
+        raise AssertionError("uncertain note must skip LLM completely")
+
+    repo_uncertain = _FakeJobRepository()
+    router_uncertain = ModelRouter(
+        _settings(mode="openai_compatible"), transport=forbid_all_llm
+    )
+    executor_uncertain = JobExecutor(
+        repo_uncertain,
+        embedder=embedder,
+        router=router_uncertain,  # type: ignore[arg-type]
+    )
+    asyncio.run(
+        executor_uncertain.run_job(
+            _Lm5146Conn(),  # type: ignore[arg-type]
+            job_id="job-uncertain",
+            job_type="smps_dvt_release",
+            target_component="LM5146",
+            rev_version="Rev A",
+            input_payload={
+                "measurements": nominal,
+                "spec_rev": "Rev A",
+                "release_action": True,
+                "bom_notes": ["Q1 替代方案待评估：IPB017N06N3G -> IPB017N03N3G"],
+            },
+        )
+    )
+    assert repo_uncertain.failed_reason is None
+    assert repo_uncertain.completed is not None
+    assert repo_uncertain.completed["gate_decision"] == "FALLBACK"
+    assert JobState.SYNTHESIZE not in repo_uncertain.states
+
+
+def test_live_direction_cross_validation_rejects_swapped_and_ambiguous() -> None:
+    note = "库存 A0B1C2，Q1 用 30V 新料 D4E5F6 替换 60V 旧料 A1B2C3"
+
+    # Swapped direction from LLM -> must degrade
+    swapped_payload = json.dumps(
+        {
+            "refdes": "Q1",
+            "old_part_number": "D4E5F6",
+            "new_part_number": "A1B2C3",
+            "old_voltage_rating_v": 30.0,
+            "new_voltage_rating_v": 60.0,
+        }
+    )
+    router_swapped = ModelRouter(
+        _settings(mode="openai_compatible", max_retries=0),
+        transport=lambda _req: _openai_envelope(swapped_payload),
+    )
+    swapped_outcome = extract_bom_notes([note], router=router_swapped)
+    assert swapped_outcome.degraded is True
+    assert swapped_outcome.changes == []
+
+    # Correct direction from LLM (even with omitted voltages) -> old=60V, new=30V
+    correct_payload = json.dumps(
+        {
+            "refdes": "Q1",
+            "old_part_number": "A1B2C3",
+            "new_part_number": "D4E5F6",
+            "old_voltage_rating_v": None,
+            "new_voltage_rating_v": None,
+        }
+    )
+    router_ok = ModelRouter(
+        _settings(mode="openai_compatible", max_retries=0),
+        transport=lambda _req: _openai_envelope(correct_payload),
+    )
+    ok_outcome = extract_bom_notes([note], router=router_ok)
+    assert ok_outcome.degraded is False
+    assert len(ok_outcome.changes) == 1
+    assert ok_outcome.changes[0].old_part_number == "A1B2C3"
+    assert ok_outcome.changes[0].new_part_number == "D4E5F6"
+    assert ok_outcome.changes[0].old_voltage_rating_v == 60.0
+    assert ok_outcome.changes[0].new_voltage_rating_v == 30.0
+
+    # Ambiguous direction in live mode -> must degrade rather than accept guess
+    ambiguous_note = "库存 A0B1C2，Q1 A1B2C3 替换 D4E5F6"
+    ambiguous_outcome = extract_bom_notes([ambiguous_note], router=router_ok)
+    assert ambiguous_outcome.degraded is True
+    assert ambiguous_outcome.changes == []
+
+
+@pytest.mark.parametrize(
+    "context_word",
+    ["替代料", "替代型号", "备用料", "可替代", "允许代用"],
+)
+def test_bom_llm_accepts_expanded_alternate_context_phrases(context_word: str) -> None:
+    note = (
+        f"关键件 Q2 {context_word} A0B1C2，"
+        "用 IPB017N03N3G 替换 IPB017N06N3G（60V 降为 30V）"
+    )
+    payload = json.dumps(
+        {
+            "refdes": "Q2",
+            "old_part_number": "IPB017N06N3G",
+            "new_part_number": "IPB017N03N3G",
+            "criticality": "key",
+            "alternates": ["A0B1C2"],
+            "old_voltage_rating_v": 60.0,
+            "new_voltage_rating_v": 30.0,
+        }
+    )
+    router = ModelRouter(
+        _settings(mode="openai_compatible", max_retries=0),
+        transport=lambda _req: _openai_envelope(payload),
+    )
+
+    outcome = extract_bom_notes([note], router=router)
+
+    assert outcome.degraded is False
+    assert len(outcome.changes) == 1
+    assert outcome.changes[0].alternates == ["A0B1C2"]
