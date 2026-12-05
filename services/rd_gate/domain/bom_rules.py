@@ -40,14 +40,45 @@ _PACKAGE_RE = re.compile(
     r"\b(TO-\d{2,3}|SOT-\d{2,3}|SOIC-\d{1,2}|QFN-?\d{1,2}|TQFP-?\d{2}|BGA-?\d{2,3}|"
     r"\d{4})\b"
 )
-_CRITICALITY_RE = re.compile(r"\b(safety|key|standard)\b", re.IGNORECASE)
+_CRITICALITY_RE = re.compile(
+    r"(?P<neg>\b(?:non[-\s]+|not\s+(?:a\s+)?))?\b(?P<term>safety|key|standard)\b",
+    re.IGNORECASE,
+)
+_CJK_CRITICALITY_RE = re.compile(
+    r"(?P<neg>非|不是|不属于|并非|不算|不属)?\s*(?P<term>安规件|安规|关键件|关键|普通件|普通)"
+)
 _TOLERANCE_RE = re.compile(r"±\s*(\d+(?:\.\d+)?)\s*%")
 _NOTE_TOLERANCE_RE = re.compile(r"(?:±|\+/-)\s*(\d+(?:\.\d+)?)\s*%")
 _CHANGE_INTENT_RE = re.compile(
     r"换成|替换为|替代为|替换|替代|改为|改成|变更为|"
-    r"\breplaced?\s+(?:by|with)\b|\breplace\b|->|→|=>",
+    r"\breplaced?\s+(?:by|with)\b|\breplaces?\b|\breplacing\b|->|→|=>",
     re.IGNORECASE,
 )
+_NEGATED_VERB_PREFIX_RE = re.compile(
+    r"(?:不|未|勿|无需|不用|不必|不要|并未|没有|暂不|暂无|切勿|严禁|禁止|不可|不能|"
+    r"do\s+not|don't|not|never|no|without)\s*$",
+    re.IGNORECASE,
+)
+_UNCERTAIN_CLAUSE_RE = re.compile(
+    r"待确认|需确认|是否|可能|或许|也许|如果|假如|假设|(?<![一-鿿])若|"
+    r"暂不|无需|不必|不要|并未|切勿|严禁|禁止|"
+    r"\b(?:whether|if|may|might|could|pending|do\s+not|don't|not|never|without)\b",
+    re.IGNORECASE,
+)
+_CLAUSE_SPLIT_RE = re.compile(r"[,;，；。！？\n]")
+_INSTRUMENTAL_PREFIX_RE = re.compile(
+    r"(?:改用|采用|使用|用|以|拿)\s*$|(?:改用|采用|使用|用|以|拿)"
+)
+_NEW_TO_OLD_BETWEEN_RE = re.compile(
+    r"(?:替换掉?|替代|取代|顶替)(?![为成])|\breplaces\b|\breplacing\b",
+    re.IGNORECASE,
+)
+_OLD_TO_NEW_BETWEEN_RE = re.compile(
+    r"换成|换为|替换为|替换成|替代为|替代成|改为|改成|变更为|变为|变成|"
+    r"\breplaced\s+(?:by|with)\b|->|→|=>",
+    re.IGNORECASE,
+)
+_ARROW_RE = re.compile(r"->|→|=>|换成|改为|改成")
 
 _CRITICALITY_ALIASES: dict[str, Criticality] = {
     "安规件": "safety",
@@ -79,6 +110,13 @@ class BomNoteParseResult(BaseModel):
     changes: list[BomChangeItem] = Field(default_factory=list)
     unresolved_indices: list[int] = Field(default_factory=list)
     resolved_by_index: dict[int, BomChangeItem] = Field(default_factory=dict)
+
+
+class CriticalityResolution(BaseModel):
+    """Deterministic criticality extraction outcome for a BOM remark."""
+
+    status: Literal["none", "resolved", "ambiguous"]
+    value: Criticality | None = None
 
 
 def _normalise_criticality(token: str) -> Criticality | None:
@@ -122,32 +160,172 @@ def extract_candidate_part_numbers(text: str) -> list[str]:
     return [token for _, _, token in _candidate_part_matches(text)]
 
 
+def _mask_note_spans(text: str) -> str:
+    part_matches = _candidate_part_matches(text)
+    part_spans = [(start, end) for start, end, _ in part_matches]
+    package_spans = [(m.start(), m.end()) for m in _PACKAGE_RE.finditer(text)]
+    return _mask_spans(text, [*part_spans, *package_spans])
+
+
+def extract_note_refdes(text: str) -> list[str]:
+    """Extract unique refdes tokens outside part numbers and packages."""
+    masked = _mask_note_spans(text)
+    return list(dict.fromkeys(m.group(1) for m in _NOTE_REFDES_RE.finditer(masked)))
+
+
+def extract_note_electrical_pairs(text: str) -> tuple[list[float], list[float]]:
+    """Extract standalone voltage and tolerance values outside part numbers."""
+    masked = _mask_note_spans(text)
+    voltages = [float(m.group(1)) for m in _NOTE_VOLTAGE_RE.finditer(masked)]
+    tolerances = [float(m.group(1)) for m in _NOTE_TOLERANCE_RE.finditer(masked)]
+    return voltages, tolerances
+
+
+def extract_note_electrical_matches(
+    text: str,
+) -> tuple[list[tuple[int, float]], list[tuple[int, float]]]:
+    """Extract positioned voltage and tolerance matches outside part numbers."""
+    masked = _mask_note_spans(text)
+    voltages = [
+        (m.start(), float(m.group(1))) for m in _NOTE_VOLTAGE_RE.finditer(masked)
+    ]
+    tolerances = [
+        (m.start(), float(m.group(1))) for m in _NOTE_TOLERANCE_RE.finditer(masked)
+    ]
+    return voltages, tolerances
+
+
+def second_part_end_offset(text: str) -> int:
+    """Return end offset of the second candidate part number, or 0."""
+    matches = _candidate_part_matches(text)
+    return matches[1][1] if len(matches) >= 2 else 0
+
+
+def _clause_prefix_before(text: str, pos: int) -> str:
+    last_sep = -1
+    for match in _CLAUSE_SPLIT_RE.finditer(text[:pos]):
+        last_sep = match.end()
+    return text[max(last_sep, 0) : pos]
+
+
+def _is_negated_or_uncertain_at(text: str, pos: int) -> bool:
+    clause_prefix = _clause_prefix_before(text, pos)
+    if _NEGATED_VERB_PREFIX_RE.search(clause_prefix):
+        return True
+    return bool(_UNCERTAIN_CLAUSE_RE.search(clause_prefix))
+
+
 def has_change_intent(text: str) -> bool:
-    """Return True when the note expresses a part substitution or change."""
-    return bool(_CHANGE_INTENT_RE.search(text))
+    """Return True when the note expresses an affirmative part change."""
+    affirmative = False
+    for match in _CHANGE_INTENT_RE.finditer(text):
+        token = match.group(0)
+        if _is_negated_or_uncertain_at(text, match.start()):
+            # Any negated or conditional substitution verb cancels change intent
+            # so a trailing "60V->30V" arrow cannot falsely satisfy it.
+            if token not in {"->", "→", "=>"}:
+                return False
+            continue
+        affirmative = True
+    return affirmative
 
 
-def _extract_note_criticality(masked_text: str) -> Criticality | None:
-    found: set[Criticality] = set()
-    for match in _CRITICALITY_RE.finditer(masked_text):
-        normalised = _normalise_criticality(match.group(1))
-        if normalised is not None:
-            found.add(normalised)
-    for alias, level in _CRITICALITY_ALIASES.items():
-        if alias in masked_text:
-            found.add(level)
-    if len(found) == 1:
-        return next(iter(found))
+def resolve_note_criticality(text: str) -> CriticalityResolution:
+    """Resolve criticality deterministically, rejecting negations and conflicts."""
+    masked = _mask_note_spans(text)
+    positive: set[Criticality] = set()
+    negated: set[Criticality] = set()
+
+    for match in _CRITICALITY_RE.finditer(masked):
+        level = _normalise_criticality(match.group("term"))
+        if level is None:
+            continue
+        if match.group("neg"):
+            negated.add(level)
+        else:
+            positive.add(level)
+
+    for match in _CJK_CRITICALITY_RE.finditer(masked):
+        level = _normalise_criticality(match.group("term"))
+        if level is None:
+            continue
+        if match.group("neg"):
+            negated.add(level)
+        else:
+            positive.add(level)
+
+    if negated or len(positive) > 1:
+        return CriticalityResolution(status="ambiguous")
+    if len(positive) == 1:
+        return CriticalityResolution(status="resolved", value=next(iter(positive)))
+    return CriticalityResolution(status="none")
+
+
+def _resolve_part_direction(
+    note: str,
+    first_span: tuple[int, int],
+    second_span: tuple[int, int],
+) -> Literal["old_to_new", "new_to_old"] | None:
+    s0, e0 = first_span
+    s1, _ = second_span
+    before_first = _clause_prefix_before(note, s0)
+    between = note[e0:s1]
+
+    # Case 1: explicit old -> new passive/destination wording.
+    if _OLD_TO_NEW_BETWEEN_RE.search(between):
+        return "old_to_new"
+
+    # Case 2: "replace A with/by/to B"
+    if re.search(r"\breplace\b", before_first, re.IGNORECASE) and re.search(
+        r"\b(?:with|by|to)\b", between, re.IGNORECASE
+    ):
+        return "old_to_new"
+
+    # Case 3: "X replaces Y" or "用/采用/使用/改用 X 替换/替代 Y" -> X is new, Y is old.
+    if re.search(r"\breplaces\b|\breplacing\b", between, re.IGNORECASE):
+        return "new_to_old"
+    if _INSTRUMENTAL_PREFIX_RE.search(before_first) and _NEW_TO_OLD_BETWEEN_RE.search(
+        between
+    ):
+        return "new_to_old"
+    if (
+        re.search(r"新料|新器件|新件", before_first)
+        and _NEW_TO_OLD_BETWEEN_RE.search(between)
+        and re.search(r"旧料|旧器件|旧件|原料|原器件", between)
+    ):
+        return "new_to_old"
+
+    # Bare "替换"/"替代" without directional cues is ambiguous.
     return None
+
+
+def _pair_values_by_direction(
+    matches: list[tuple[int, float]],
+    *,
+    note: str,
+    second_part_end: int,
+    direction: Literal["old_to_new", "new_to_old"],
+) -> tuple[float | None, float | None]:
+    if len(matches) != 2:
+        return None, None
+    (pos0, val0), (pos1, val1) = matches
+    if direction == "old_to_new":
+        return val0, val1
+    # If both values appear after the second part with an explicit transition
+    # operator (e.g. "60V->30V"), keep old-to-new order on the pair.
+    if pos0 >= second_part_end and _ARROW_RE.search(note[pos0:pos1]):
+        return val0, val1
+    return val1, val0
 
 
 def parse_bom_note(note: str) -> BomChangeItem | None:
     """Deterministically parse a single BOM remark into a ``BomChangeItem``.
 
-    Produces a change item if and only if a unique ``refdes``, change intent,
-    and two distinct part numbers (old first, new second) can be extracted
-    without guessing. Optional voltage/tolerance pairs are attached only when
-    exactly two values appear outside part numbers; otherwise they stay ``None``.
+    Produces a change item if and only if a unique ``refdes``, affirmative
+    change intent, unambiguous criticality (or none), and unambiguous old/new
+    part order can be extracted without guessing. Optional voltage/tolerance
+    pairs are attached only when exactly two values appear outside part
+    numbers; otherwise they stay ``None``.
     """
     if not note.strip() or not has_change_intent(note):
         return None
@@ -155,6 +333,14 @@ def parse_bom_note(note: str) -> BomChangeItem | None:
     part_matches = _candidate_part_matches(note)
     part_numbers = [token for _, _, token in part_matches]
     if len(part_numbers) != 2 or part_numbers[0] == part_numbers[1]:
+        return None
+
+    direction = _resolve_part_direction(
+        note,
+        (part_matches[0][0], part_matches[0][1]),
+        (part_matches[1][0], part_matches[1][1]),
+    )
+    if direction is None:
         return None
 
     part_spans = [(start, end) for start, end, _ in part_matches]
@@ -167,25 +353,43 @@ def parse_bom_note(note: str) -> BomChangeItem | None:
     if len(refdes_matches) != 1:
         return None
 
-    voltages = [float(m.group(1)) for m in _NOTE_VOLTAGE_RE.finditer(masked)]
-    old_voltage: float | None = None
-    new_voltage: float | None = None
-    if len(voltages) == 2:
-        old_voltage, new_voltage = voltages
+    crit_resolution = resolve_note_criticality(note)
+    if crit_resolution.status == "ambiguous":
+        return None
+    criticality: Criticality = (
+        crit_resolution.value if crit_resolution.value is not None else "standard"
+    )
 
-    tolerances = [float(m.group(1)) for m in _NOTE_TOLERANCE_RE.finditer(masked)]
-    old_tolerance: float | None = None
-    new_tolerance: float | None = None
-    if len(tolerances) == 2:
-        old_tolerance, new_tolerance = tolerances
+    voltage_matches = [
+        (m.start(), float(m.group(1))) for m in _NOTE_VOLTAGE_RE.finditer(masked)
+    ]
+    old_voltage, new_voltage = _pair_values_by_direction(
+        voltage_matches,
+        note=note,
+        second_part_end=part_matches[1][1],
+        direction=direction,
+    )
 
-    criticality = _extract_note_criticality(masked) or "standard"
+    tolerance_matches = [
+        (m.start(), float(m.group(1))) for m in _NOTE_TOLERANCE_RE.finditer(masked)
+    ]
+    old_tolerance, new_tolerance = _pair_values_by_direction(
+        tolerance_matches,
+        note=note,
+        second_part_end=part_matches[1][1],
+        direction=direction,
+    )
+
+    if direction == "old_to_new":
+        old_part, new_part = part_numbers[0], part_numbers[1]
+    else:
+        old_part, new_part = part_numbers[1], part_numbers[0]
 
     return BomChangeItem(
         refdes=refdes_matches[0],
         criticality=criticality,
-        old_part_number=part_numbers[0],
-        new_part_number=part_numbers[1],
+        old_part_number=old_part,
+        new_part_number=new_part,
         old_voltage_rating_v=old_voltage,
         new_voltage_rating_v=new_voltage,
         old_tolerance_pct=old_tolerance,

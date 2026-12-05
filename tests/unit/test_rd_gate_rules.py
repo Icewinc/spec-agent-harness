@@ -639,3 +639,70 @@ def test_assess_inputs_merges_bom_notes_and_flags_unresolved_offline() -> None:
         )
     )
     assert decision.decision is Decision.FALLBACK
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "Q1 原 IPB017N06N3G 不换成 IPB017N03N3G",
+        "Q1 原 IPB017N06N3G 无需替换 IPB017N03N3G",
+        "Q1 原 IPB017N06N3G 不替换为 IPB017N03N3G",
+        "Q1 待确认是否将 IPB017N06N3G 替换为 IPB017N03N3G",
+        "如果 Q1 原 IPB017N06N3G 换成 IPB017N03N3G",
+        "可能把 Q1 原 IPB017N06N3G 替换为 IPB017N03N3G",
+        "若 Q1 原 IPB017N06N3G 改为 IPB017N03N3G",
+        "Q1 原 IPB017N06N3G 不换成 IPB017N03N3G，60V→30V",
+        "Q1 仍用原料 IPB017N06N3G",
+    ],
+)
+def test_negated_or_uncertain_change_intent_stays_unresolved(note: str) -> None:
+    assert parse_bom_note(note) is None
+    result = parse_bom_notes([note])
+    assert result.changes == []
+    assert result.unresolved_indices == [0]
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "F1 非安规件 FUSE-250V-5A 替换为 FUSE-250V-3A",
+        "Q1 不是关键件 IPB017N06N3G 换成 IPB017N03N3G",
+        "F1 不属于安规 FUSE-250V-5A 替换为 FUSE-250V-3A",
+        "Q1 不是普通件 IPB017N06N3G 换成 IPB017N03N3G",
+        "F1 non-safety FUSE-250V-5A replaced by FUSE-250V-3A",
+        "F1 安规件 关键件 FUSE-250V-5A 替换为 FUSE-250V-3A",
+    ],
+)
+def test_negated_or_conflicting_criticality_stays_unresolved(note: str) -> None:
+    assert parse_bom_note(note) is None
+    result = parse_bom_notes([note])
+    assert result.changes == []
+    assert result.unresolved_indices == [0]
+
+
+def test_parse_bom_note_handles_instrumental_new_replaces_old_order() -> None:
+    note = "Q1 用 30V 新料 D4E5F6 替换 60V 旧料 A1B2C3"
+
+    item = parse_bom_note(note)
+
+    assert item is not None
+    assert item.refdes == "Q1"
+    assert item.old_part_number == "A1B2C3"
+    assert item.new_part_number == "D4E5F6"
+    assert item.old_voltage_rating_v == 60.0
+    assert item.new_voltage_rating_v == 30.0
+    hits = evaluate_bom_changes([item])
+    assert any(
+        h.rule_id == "bom.voltage_rating_downgraded" and h.severity == "hard"
+        for h in hits
+    )
+
+
+def test_parse_bom_note_handles_english_active_replaces_and_rejects_ambiguous() -> None:
+    active = parse_bom_note("Q1 D4E5F6 replaces A1B2C3")
+    assert active is not None
+    assert active.old_part_number == "A1B2C3"
+    assert active.new_part_number == "D4E5F6"
+
+    ambiguous = parse_bom_note("Q1 A1B2C3 替换 D4E5F6")
+    assert ambiguous is None

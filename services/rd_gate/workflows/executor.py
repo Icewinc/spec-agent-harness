@@ -12,6 +12,7 @@ offline evaluation uses, so the two paths cannot diverge.
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 from psycopg import AsyncConnection
@@ -237,7 +238,9 @@ class JobExecutor:
         if job_type == "smps_dvt_release" and "bom_notes" in input_payload:
             raw_notes = input_payload.get("bom_notes")
             if isinstance(raw_notes, list) and raw_notes:
-                bom_outcome = extract_bom_notes(raw_notes, router=router)
+                bom_outcome = await asyncio.to_thread(
+                    extract_bom_notes, raw_notes, router=router
+                )
                 bom_degraded = bom_outcome.degraded
                 bom_llm_invoked = any(
                     ev.extractor == "llm" for ev in bom_outcome.events
@@ -379,7 +382,8 @@ class JobExecutor:
                 job_history=[],
                 embedder=self._embedder,
             )
-            outcome = run_synthesis(
+            outcome = await asyncio.to_thread(
+                run_synthesis,
                 router=router,
                 tools=ro_tools,
                 target_component=target_component,

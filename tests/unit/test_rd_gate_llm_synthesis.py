@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+import time
 from typing import Any
 
 import pytest
@@ -567,3 +569,196 @@ def test_executor_persists_tool_events_and_passes_with_valid_citation() -> None:
             },
         }
     ]
+
+
+def test_executor_persists_tool_events_when_step_limit_exceeded() -> None:
+    _, pairs = _make_tools()
+    conn = _SeededFakeConn(pairs)
+    repo = _RecordingRepo()
+    responses = [
+        _tool_call_envelope([("c1", "get_active_doc_versions", {})]),
+        _tool_call_envelope([("c2", "lookup_errata_by_code", {"code": "CPU-3.21"})]),
+        _tool_call_envelope([("c3", "search_controlled_docs", {"text": "FIFO"})]),
+        _tool_call_envelope([("c4", "search_controlled_docs", {"text": "WDT"})]),
+    ]
+    idx = {"i": 0}
+
+    def fake_transport(req: HttpRequest) -> str:
+        out = responses[idx["i"]]
+        idx["i"] += 1
+        return out
+
+    router = ModelRouter(_settings(), transport=fake_transport)
+    executor = JobExecutor(repo, embedder=HashEmbedder(), router=router)  # type: ignore[arg-type]
+
+    asyncio.run(
+        executor.run_job(
+            conn,  # type: ignore[arg-type]
+            job_id="job-step-limit",
+            job_type="esp32_panic",
+            target_component="ESP32",
+            rev_version="v3.1",
+            input_payload={
+                "raw_log": (
+                    "Guru Meditation Error: Core 0 panic'ed (CPU-3.21). "
+                    "Exception was unhandled.\n"
+                    "Core 0 register dump:\n"
+                    "PC      : 0x400e14ed  EXCCAUSE: 0x0000001d\n"
+                    "EXCVADDR: 0x00000000\n\n"
+                    "Backtrace: 0x400e14ed:0x3ffb5030\n"
+                ),
+                "chip_rev": "v3.0",
+                "idf_version": "v4.4.6",
+                "release_action": False,
+            },
+        )
+    )
+
+    assert repo.completed is not None
+    assert repo.completed["gate_decision"] == "FALLBACK"
+    tool_events = [
+        ev["payload"]
+        for ev in repo.events
+        if ev["step_name"] == "SYNTHESIZE"
+        and ev["event_type"] == "tool_called"
+        and "tool" in ev["payload"]
+    ]
+    assert [ev["step"] for ev in tool_events] == [1, 2, 3, 4]
+    assert [ev["ok"] for ev in tool_events] == [True, True, True, False]
+
+
+def test_executor_persists_tool_events_when_citation_fabricated() -> None:
+    _, pairs = _make_tools()
+    conn = _SeededFakeConn(pairs)
+    repo = _RecordingRepo()
+    responses = [
+        _tool_call_envelope([("c1", "lookup_errata_by_code", {"code": "CPU-3.21"})]),
+        _final_envelope(
+            {
+                "findings": ["Hallucinated citation page."],
+                "citations": [
+                    {
+                        "doc_id": "esp32-soc-errata-v3.1",
+                        "rev_version": "v3.1",
+                        "page_num": 999,
+                        "section_ref": "3.7 [CPU-3.21] Description",
+                        "excerpt": "Fake page",
+                    }
+                ],
+            }
+        ),
+    ]
+    idx = {"i": 0}
+
+    def fake_transport(req: HttpRequest) -> str:
+        out = responses[idx["i"]]
+        idx["i"] += 1
+        return out
+
+    router = ModelRouter(_settings(), transport=fake_transport)
+    executor = JobExecutor(repo, embedder=HashEmbedder(), router=router)  # type: ignore[arg-type]
+
+    asyncio.run(
+        executor.run_job(
+            conn,  # type: ignore[arg-type]
+            job_id="job-bad-cite",
+            job_type="esp32_panic",
+            target_component="ESP32",
+            rev_version="v3.1",
+            input_payload={
+                "raw_log": (
+                    "Guru Meditation Error: Core 0 panic'ed (CPU-3.21). "
+                    "Exception was unhandled.\n"
+                    "Core 0 register dump:\n"
+                    "PC      : 0x400e14ed  EXCCAUSE: 0x0000001d\n"
+                    "EXCVADDR: 0x00000000\n\n"
+                    "Backtrace: 0x400e14ed:0x3ffb5030\n"
+                ),
+                "chip_rev": "v3.0",
+                "idf_version": "v4.4.6",
+                "release_action": False,
+            },
+        )
+    )
+
+    assert repo.completed is not None
+    assert repo.completed["gate_decision"] == "FALLBACK"
+    tool_events = [
+        ev["payload"]
+        for ev in repo.events
+        if ev["step_name"] == "SYNTHESIZE"
+        and ev["event_type"] == "tool_called"
+        and "tool" in ev["payload"]
+    ]
+    assert len(tool_events) == 1
+    assert tool_events[0]["tool"] == "lookup_errata_by_code"
+    assert tool_events[0]["ok"] is True
+
+
+def test_executor_runs_synthesis_off_event_loop_thread() -> None:
+    _, pairs = _make_tools()
+    conn = _SeededFakeConn(pairs)
+    repo = _RecordingRepo()
+    observed_threads: list[int] = []
+    main_thread_id = threading.get_ident()
+
+    def slow_transport(req: HttpRequest) -> str:
+        observed_threads.append(threading.get_ident())
+        time.sleep(0.05)
+        return _final_envelope(
+            {
+                "findings": ["Confirmed CPU-3.21 from initial evidence."],
+                "citations": [
+                    {
+                        "doc_id": "esp32-soc-errata-v3.1",
+                        "rev_version": "v3.1",
+                        "page_num": 15,
+                        "section_ref": "3.7 [CPU-3.21] Description",
+                        "excerpt": "CPU halts when reading five FIFO registers while interrupted.",
+                    }
+                ],
+            }
+        )
+
+    router = ModelRouter(_settings(), transport=slow_transport)
+    executor = JobExecutor(repo, embedder=HashEmbedder(), router=router)  # type: ignore[arg-type]
+
+    async def run_with_ticker() -> int:
+        ticks = 0
+
+        async def ticker() -> None:
+            nonlocal ticks
+            for _ in range(5):
+                await asyncio.sleep(0.01)
+                ticks += 1
+
+        task = asyncio.create_task(ticker())
+        await executor.run_job(
+            conn,  # type: ignore[arg-type]
+            job_id="job-synth-thread",
+            job_type="esp32_panic",
+            target_component="ESP32",
+            rev_version="v3.1",
+            input_payload={
+                "raw_log": (
+                    "Guru Meditation Error: Core 0 panic'ed (CPU-3.21). "
+                    "Exception was unhandled.\n"
+                    "Core 0 register dump:\n"
+                    "PC      : 0x400e14ed  EXCCAUSE: 0x0000001d\n"
+                    "EXCVADDR: 0x00000000\n\n"
+                    "Backtrace: 0x400e14ed:0x3ffb5030\n"
+                ),
+                "chip_rev": "v3.0",
+                "idf_version": "v4.4.6",
+                "release_action": False,
+            },
+        )
+        await task
+        return ticks
+
+    ticks = asyncio.run(run_with_ticker())
+
+    assert ticks >= 2
+    assert observed_threads and observed_threads[0] != main_thread_id
+    assert repo.completed is not None
+    assert repo.completed["gate_decision"] == "PASS"

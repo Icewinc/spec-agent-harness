@@ -9,7 +9,11 @@ than letting unvalidated text through.
 
 from __future__ import annotations
 
+import io
 import json
+import urllib.error
+import urllib.request
+from typing import Any, Self
 
 import pytest
 
@@ -374,3 +378,89 @@ def test_offline_mode_never_calls_transport() -> None:
 
     assert result.degraded is False
     assert result.mode == "offline_deterministic"
+
+
+def test_default_urllib_transport_sends_request_and_parses_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    class _FakeUrlopenResponse:
+        status = 200
+
+        def __init__(self, body: bytes) -> None:
+            self._body = body
+
+        def read(self) -> bytes:
+            return self._body
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    def fake_urlopen(req: urllib.request.Request, timeout: int = 0) -> Any:
+        seen["url"] = req.full_url
+        seen["headers"] = dict(req.header_items())
+        seen["timeout"] = timeout
+        seen["body"] = json.loads((req.data or b"{}").decode("utf-8"))
+        return _FakeUrlopenResponse(
+            _openai_envelope(
+                json.dumps({"findings": ["urllib ok"], "citations": []})
+            ).encode("utf-8")
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    router = ModelRouter(
+        _settings(
+            mode="openai_compatible",
+            base_url="http://gateway.example.invalid/v1",
+            api_key="urllib-secret",
+            model_strong="strong-test",
+            timeout_seconds=17,
+        )
+    )
+
+    result = router.synthesize(question="q", evidence=["e"], rule_hits=[])
+
+    assert result.degraded is False
+    assert result.mode == "live_llm"
+    assert result.findings == ["urllib ok"]
+    assert seen["url"] == "http://gateway.example.invalid/v1/chat/completions"
+    assert seen["headers"]["Authorization"] == "Bearer urllib-secret"
+    assert seen["headers"]["Content-type"] == "application/json"
+    assert seen["timeout"] == 17
+    assert seen["body"]["model"] == "strong-test"
+
+
+def test_default_urllib_transport_maps_http_error_and_degrades(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = {"n": 0}
+
+    def failing_urlopen(req: urllib.request.Request, timeout: int = 0) -> Any:
+        calls["n"] += 1
+        raise urllib.error.HTTPError(
+            req.full_url,
+            502,
+            "Bad Gateway",
+            hdrs=None,  # type: ignore[arg-type]
+            fp=io.BytesIO(b"upstream gateway error"),
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", failing_urlopen)
+    router = ModelRouter(
+        _settings(
+            mode="openai_compatible",
+            base_url="http://gateway.example.invalid/v1",
+            api_key="urllib-secret",
+            max_retries=1,
+        )
+    )
+
+    result = router.synthesize(question="q", evidence=["e"], rule_hits=[])
+
+    assert calls["n"] == 2
+    assert result.degraded is True
+    assert result.mode == "live_llm"
