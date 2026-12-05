@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from services.rd_gate.domain.assess import assess_inputs, collect_payload_changes
 from services.rd_gate.domain.bom_rules import BomChangeItem, Criticality
 from services.rd_gate.domain.dvt_rules import RuleHit
 from services.rd_gate.domain.pin_to_pin import (
@@ -15,6 +16,7 @@ from services.rd_gate.domain.pin_to_pin import (
     collect_bom_changes,
     evaluate_pin_to_pin,
 )
+from services.rd_gate.seeds.dvt import load_dvt_limits
 from services.rd_gate.seeds.pin_to_pin import (
     load_pin_to_pin_library,
     parse_pin_to_pin_library,
@@ -442,3 +444,94 @@ def test_collect_bom_changes_deduplicates_structured_and_note_sources() -> None:
 
     assert len(changes) == 1
     assert changes[0].old_part_number == "IPB017N06N3G"
+
+
+def test_safety_change_in_diff_and_note_runs_rules_once() -> None:
+    payload = {
+        "bom_diff": [
+            {
+                "refdes": "F1",
+                "criticality": "safety",
+                "old_part_number": "FUSE-250V-5A",
+                "new_part_number": "FUSE-250V-3A",
+            }
+        ],
+        "bom_notes": ["F1 安规件 FUSE-250V-5A 替换为 FUSE-250V-3A"],
+    }
+
+    merged = collect_payload_changes(payload)
+    assert len(merged.changes) == 1
+    assert merged.changes[0].criticality == "safety"
+    assert merged.parse_incomplete is False
+
+    assessment = assess_inputs("smps_dvt_release", payload, load_dvt_limits())
+    bom_safety_hits = [
+        hit for hit in assessment.rule_hits if hit.rule_id == "bom.safety_part_changed"
+    ]
+    assert len(bom_safety_hits) == 1
+
+    pin_hits = check_pin_to_pin_changes(
+        collect_bom_changes(payload), load_pin_to_pin_library()
+    )
+    unknown_safety_hits = [
+        hit for hit in pin_hits if hit.rule_id == "pin_to_pin.unknown_safety_part"
+    ]
+    assert len(unknown_safety_hits) == 1
+
+
+def test_note_criticality_upgrades_standard_diff_entry() -> None:
+    payload = {
+        "bom_diff": [
+            {
+                "refdes": "F1",
+                "criticality": "standard",
+                "old_part_number": "ACME-REG-5V",
+                "new_part_number": "BETA-REG-5V",
+            }
+        ],
+        "bom_notes": ["F1 安规件 ACME-REG-5V 替换为 BETA-REG-5V"],
+    }
+
+    merged = collect_payload_changes(payload)
+    assert len(merged.changes) == 1
+    assert merged.changes[0].criticality == "safety"
+
+    pin_hits = check_pin_to_pin_changes(
+        collect_bom_changes(payload), load_pin_to_pin_library()
+    )
+    assert [hit.rule_id for hit in pin_hits] == ["pin_to_pin.safety_lost"]
+
+
+def test_note_criticality_upgrades_unknown_part_to_safety_hard() -> None:
+    payload = {
+        "bom_diff": [
+            {
+                "refdes": "F2",
+                "criticality": "standard",
+                "old_part_number": "UNK1-SAFE-A",
+                "new_part_number": "UNK2-SAFE-B",
+            }
+        ],
+        "bom_notes": ["F2 安规件 UNK1-SAFE-A 替换为 UNK2-SAFE-B"],
+    }
+
+    merged = collect_payload_changes(payload)
+    assert len(merged.changes) == 1
+    assert merged.changes[0].criticality == "safety"
+
+    pin_hits = check_pin_to_pin_changes(
+        collect_bom_changes(payload), load_pin_to_pin_library()
+    )
+    assert [hit.rule_id for hit in pin_hits] == ["pin_to_pin.unknown_safety_part"]
+    assert pin_hits[0].severity == "hard"
+
+
+def test_unparsed_bom_notes_still_mark_parse_incomplete() -> None:
+    payload = {"bom_notes": ["Q1 替代方案待评估：IPB017N06N3G -> IPB017N03N3G"]}
+
+    merged = collect_payload_changes(payload)
+    assert merged.changes == []
+    assert merged.parse_incomplete is True
+
+    assessment = assess_inputs("smps_dvt_release", payload, load_dvt_limits())
+    assert assessment.parse_incomplete is True

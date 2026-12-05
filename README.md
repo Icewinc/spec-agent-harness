@@ -208,7 +208,7 @@ uv run python scripts/run_live_eval.py --output .harness/runs/SLICE-20/live_repo
 > 说明：
 > - **字段抽取口径**：仅对 10 条真实换料备注（`10 × 9 = 90` 字段）计算 `Field-level Accuracy (change-only)`，2 条否定/不确定备注（`FIELD-10`/`FIELD-11`）单列为 `No-change 判定准确率`（各占 1 判定），避免无变更样本放大换料字段分母。使用与 Guardrail 相同抽取约束及显式 `no_change` 输出能力的 Baseline 达到 `97.8% (88/90)`（仅 `FIELD-02` 将料号 `FUSE-250V-5A` 内的 `250V` 误抽为耐压）和 `100.0% (2/2)`；Guardrail 在 `change-only` 上为 `90.0% (81/90)`（9/10 条全字段命中，`FIELD-06` 模型返回 `{}` 触发 `BomNoteExtraction` Schema 校验失败 `guardrail_failure_kind="schema"` 并保守降级为 `0/9`），体现了护栏“宁可保守阻断也不放行未确信抽取”的设计取向。
 > - **溯源与硬规则门控**：Guardrail 在 `Provenance Faithfulness`（`100.0% (5/5)`，非 `FALLBACK` 结论全部命中受控 `active` 锚点）与 `Rule Gate Pass Rate`（`100.0% (15/15)`，含全部 `dvt_redline` 与 `hallucination_trap`）均达 100%。裸模型 Baseline 虽有相同语料与 `status` 标注，仍在 5 条非 `FALLBACK` 结论（`EVAL-003`/`005`/`006`/`007`/`011`）中泄漏 `superseded` 文档（`73.7% (14/19)`），且几乎无法拦截硬红线与幻觉陷阱（`Rule Gate Pass Rate` `6.7% (1/15)`，其中 `dvt_redline` `0.0%`、`hallucination_trap` `0.0%`）。
-> - **生产与评测的 citation 口径**：评测的 `Provenance Faithfulness` 只统计模型返回的 citations；生产 `result_payload` 在模型 citations 为空或合成降级时回退到检索证据，并用 `citations_source` 标明 `synthesis` / `retrieval_fallback` / `none`，避免把回退证据误当作模型溯源。
+> - **生产与评测的 citation 口径**：评测的 `Provenance Faithfulness` 只统计模型返回的 citations；生产 `result_payload` 用 `citations_source` 标明来源：`synthesis`（模型 citations）、`retrieval_fallback`（offline/无有效模型 citations 时回退检索证据）、`none`（无任何可用证据）。避免把回退证据误当作模型溯源。
 > - **FIELD-06 提示词**：表中 FIELD-06 的 `{}` 失败是 Slice 20 当时提示词下的历史实测；Slice 26 已补充“忽略无关库存料号、返回最小可解析对象”指令，下一次实跑可能改善，本表不重算。
 
 ### 控制台实时模式（可选）

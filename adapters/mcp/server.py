@@ -92,8 +92,12 @@ def _install_argument_guard(server: MCPServer[Any]) -> None:
                 tool = manager.get_tool(tool_name)
                 if tool is not None:
                     tool.parameters["additionalProperties"] = False
-    except Exception:  # noqa: BLE001 - SDK internals must not block startup
-        return
+    except Exception as exc:  # noqa: BLE001 - SDK internals must not block startup
+        print(
+            "Warning: MCP argument guard unavailable; falling back to SDK "
+            f"signature validation ({exc}).",
+            file=sys.stderr,
+        )
 
 
 def build_server() -> MCPServer[Any]:

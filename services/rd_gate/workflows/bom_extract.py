@@ -276,8 +276,9 @@ def _build_extraction_messages(note: str) -> list[dict[str, str]]:
         "when the direction is clear. If the refdes and that pair are present but "
         "optional ratings or criticality are absent, return the minimal parsable "
         "object (refdes, old_part_number, new_part_number, criticality plus "
-        "empty/null optional fields) instead of {}. Return {} only when the "
-        "refdes or the substitution pair cannot be identified unambiguously."
+        "empty optional fields) instead of {}. Use JSON null for every missing "
+        "optional numeric field; do not omit those keys. Return {} only when "
+        "the refdes or the substitution pair cannot be identified unambiguously."
     )
     return [
         {"role": "system", "content": system_prompt},

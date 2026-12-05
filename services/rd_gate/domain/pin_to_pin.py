@@ -14,11 +14,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
 
-from services.rd_gate.domain.bom_rules import (
-    BomChangeItem,
-    Criticality,
-    parse_bom_notes,
-)
+from services.rd_gate.domain.assess import collect_payload_changes
+from services.rd_gate.domain.bom_rules import BomChangeItem, Criticality
 from services.rd_gate.domain.dvt_rules import RuleHit, Severity
 
 
@@ -221,40 +218,10 @@ def check_pin_to_pin_changes(
     return hits
 
 
-def _change_key(change: BomChangeItem) -> tuple[str, str, str]:
-    return (
-        change.refdes.strip().upper(),
-        change.old_part_number.strip().upper(),
-        change.new_part_number.strip().upper(),
-    )
-
-
 def collect_bom_changes(input_payload: Mapping[str, Any]) -> list[BomChangeItem]:
-    """Assemble the substitutions already resolved from a job payload.
+    """Return the shared, deduplicated substitutions for a job payload.
 
-    Both the online executor and the offline evaluation call this before
-    :func:`check_pin_to_pin_changes`, so structured ``bom_diff`` items and
-    deterministically parsed ``bom_notes`` feed the same compliance path. A
-    substitution present in both sources is checked once; the first occurrence
-    in ``bom_diff`` order wins so the structured payload stays authoritative.
+    This delegates to :func:`services.rd_gate.domain.assess.collect_payload_changes`
+    so the executor's Pin-to-Pin check and ``assess_inputs`` use one merge path.
     """
-    changes: list[BomChangeItem] = []
-    seen: set[tuple[str, str, str]] = set()
-
-    def _append(change: BomChangeItem) -> None:
-        key = _change_key(change)
-        if key in seen:
-            return
-        seen.add(key)
-        changes.append(change)
-
-    bom_diff = input_payload.get("bom_diff")
-    if isinstance(bom_diff, list):
-        for item in bom_diff:
-            _append(BomChangeItem.model_validate(item))
-    bom_notes = input_payload.get("bom_notes")
-    if isinstance(bom_notes, list):
-        string_notes = [note for note in bom_notes if isinstance(note, str)]
-        for change in parse_bom_notes(string_notes).changes:
-            _append(change)
-    return changes
+    return collect_payload_changes(input_payload).changes

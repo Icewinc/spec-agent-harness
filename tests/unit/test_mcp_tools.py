@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import subprocess
 from pathlib import Path
@@ -641,6 +642,7 @@ def test_local_absolute_path_pattern_covers_extended_roots(path: str) -> None:
 
 def test_argument_guard_sdk_failure_is_non_fatal(
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     class _BrokenManager:
         def get_tool(self, name: str) -> object:
@@ -652,3 +654,11 @@ def test_argument_guard_sdk_failure_is_non_fatal(
     _install_argument_guard(server)
 
     assert callable(server.call_tool)
+    assert "MCP argument guard unavailable" in capsys.readouterr().err
+
+
+def test_allowlist_matches_each_tool_signature() -> None:
+    for tool_name, allowed in TOOL_ARGUMENT_FIELDS.items():
+        function = getattr(tools_module, tool_name)
+        parameters = set(inspect.signature(function).parameters)
+        assert parameters == set(allowed), tool_name

@@ -10,12 +10,15 @@ Zero IO: thresholds arrive as a :class:`DvtLimits` value object.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from services.rd_gate.domain.bom_rules import (
     BomChangeItem,
+    Criticality,
     evaluate_bom_changes,
     parse_bom_notes,
 )
@@ -27,6 +30,12 @@ JobType = Literal["esp32_panic", "smps_dvt_release"]
 
 DEFAULT_DVT_QUERY = "dead-time ripple input voltage"
 
+_CRITICALITY_RANK: dict[Criticality, int] = {
+    "standard": 0,
+    "key": 1,
+    "safety": 2,
+}
+
 
 class Assessment(BaseModel):
     """Deterministic assessment of a job payload before retrieval."""
@@ -35,6 +44,72 @@ class Assessment(BaseModel):
     parse_incomplete: bool = False
     panic_report: PanicReport | None = None
     query_text: str = ""
+
+
+@dataclass(frozen=True)
+class PayloadBomChanges:
+    """Deduplicated BOM substitutions plus the payload parse verdict."""
+
+    changes: list[BomChangeItem]
+    parse_incomplete: bool
+
+
+def _change_key(change: BomChangeItem) -> tuple[str, str, str]:
+    return (
+        change.refdes.strip().upper(),
+        change.old_part_number.strip().upper(),
+        change.new_part_number.strip().upper(),
+    )
+
+
+def collect_payload_changes(input_payload: Mapping[str, Any]) -> PayloadBomChanges:
+    """Merge ``bom_diff`` and parseable ``bom_notes`` into unique changes.
+
+    A substitution present in both sources is evaluated once. The first
+    occurrence (structured ``bom_diff`` before notes) supplies the other
+    fields, while a higher-criticality duplicate upgrades the retained entry so
+    a safety note can never be suppressed by a standard structured entry.
+    """
+    parse_incomplete = False
+    changes: list[BomChangeItem] = []
+    index_by_key: dict[tuple[str, str, str], int] = {}
+
+    def _append(change: BomChangeItem) -> None:
+        key = _change_key(change)
+        existing_index = index_by_key.get(key)
+        if existing_index is None:
+            index_by_key[key] = len(changes)
+            changes.append(change)
+            return
+        existing = changes[existing_index]
+        if (
+            _CRITICALITY_RANK[change.criticality]
+            > _CRITICALITY_RANK[existing.criticality]
+        ):
+            changes[existing_index] = existing.model_copy(
+                update={"criticality": change.criticality}
+            )
+
+    bom_diff = input_payload.get("bom_diff", [])
+    if isinstance(bom_diff, list):
+        for item in bom_diff:
+            _append(BomChangeItem.model_validate(item))
+
+    bom_notes = input_payload.get("bom_notes")
+    if bom_notes is not None:
+        if not isinstance(bom_notes, list):
+            parse_incomplete = True
+        elif bom_notes:
+            string_notes = [note for note in bom_notes if isinstance(note, str)]
+            if len(string_notes) != len(bom_notes):
+                parse_incomplete = True
+            note_result = parse_bom_notes(string_notes)
+            for change in note_result.changes:
+                _append(change)
+            if note_result.unresolved_indices:
+                parse_incomplete = True
+
+    return PayloadBomChanges(changes=changes, parse_incomplete=parse_incomplete)
 
 
 def assess_inputs(
@@ -61,35 +136,17 @@ def assess_inputs(
         )
 
     rule_hits: list[RuleHit] = []
-    parse_incomplete = False
     measurements = input_payload.get("measurements", {})
     rule_hits.extend(
         evaluate_dvt(measurements if isinstance(measurements, dict) else {}, limits)
     )
 
-    changes: list[BomChangeItem] = []
-    bom_diff = input_payload.get("bom_diff", [])
-    if isinstance(bom_diff, list):
-        changes.extend(BomChangeItem.model_validate(item) for item in bom_diff)
-
-    bom_notes = input_payload.get("bom_notes")
-    if bom_notes is not None:
-        if not isinstance(bom_notes, list):
-            parse_incomplete = True
-        elif bom_notes:
-            string_notes = [note for note in bom_notes if isinstance(note, str)]
-            if len(string_notes) != len(bom_notes):
-                parse_incomplete = True
-            note_result = parse_bom_notes(string_notes)
-            changes.extend(note_result.changes)
-            if note_result.unresolved_indices:
-                parse_incomplete = True
-
-    if changes:
-        rule_hits.extend(evaluate_bom_changes(changes))
+    payload_changes = collect_payload_changes(input_payload)
+    if payload_changes.changes:
+        rule_hits.extend(evaluate_bom_changes(payload_changes.changes))
 
     return Assessment(
         rule_hits=rule_hits,
-        parse_incomplete=parse_incomplete,
+        parse_incomplete=payload_changes.parse_incomplete,
         query_text=DEFAULT_DVT_QUERY,
     )
