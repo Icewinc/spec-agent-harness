@@ -84,6 +84,7 @@ def _make_repo(
     _git(repo, "config", "user.email", "mcp-test@example.invalid")
     (repo / "src").mkdir()
     (repo / "src" / "example.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (repo / ".gitignore").write_text(".harness/\n", encoding="utf-8")
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "baseline")
     base_commit = _git(repo, "rev-parse", "HEAD").strip()
@@ -215,6 +216,23 @@ def test_verify_dvt_and_bom_normal_input_does_not_false_positive() -> None:
     assert payload["decision"] != "FALLBACK"
     assert all(hit["severity"] != "hard" for hit in payload["rule_hits"])
     assert payload["parse_incomplete"] is False
+
+
+@pytest.mark.parametrize("release_action", ["false", "true", 1, 0])
+def test_verify_rejects_non_boolean_release_action(release_action: object) -> None:
+    result = verify_dvt_and_bom(
+        job_type="smps_dvt_release",
+        target_component="LM5146",
+        rev_version="Rev A",
+        input_payload={
+            "measurements": dict(_NOMINAL_MEASUREMENTS),
+            "release_action": release_action,
+        },
+    )
+
+    assert result["ok"] is False
+    assert result["error"]["type"] == "invalid_arguments"
+    assert "release_action must be a boolean" in result["error"]["message"]
 
 
 def test_verify_dvt_and_bom_malformed_payload_is_structured() -> None:
@@ -398,6 +416,118 @@ def test_harness_pack_review_happy_path(
     assert (repo / payload["path"]).is_file()
 
 
+def test_harness_check_then_pack_review_chain(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, _base, _spec = _make_repo(tmp_path)
+    _configure_workspace(monkeypatch, tmp_path)
+
+    checked = harness_check("SPEC.md", str(repo))
+    assert checked["ok"] is True
+    assert checked["result"]["passed"] is True
+
+    reviewed = harness_pack_review("SPEC.md", str(repo))
+    assert reviewed["ok"] is True
+    payload = reviewed["result"]
+    assert payload["path"].endswith("review_pack.md")
+    assert (repo / payload["path"]).is_file()
+
+
+def test_harness_check_rejects_symlinked_run_state_root(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, _base, _spec = _make_repo(tmp_path)
+    _configure_workspace(monkeypatch, tmp_path)
+    outside = tmp_path / "outside-harness"
+    outside.mkdir()
+    (repo / ".harness").symlink_to(outside, target_is_directory=True)
+
+    result = harness_check("SPEC.md", str(repo))
+
+    assert result["ok"] is False
+    assert result["error"]["type"] == "invalid_path"
+    assert "run state directory escapes repository root" in result["error"]["message"]
+    assert not list(outside.iterdir())
+
+
+def test_harness_pack_review_rejects_symlinked_run_dir(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, _base, _spec = _make_repo(tmp_path)
+    _configure_workspace(monkeypatch, tmp_path)
+    runs = repo / ".harness" / "runs"
+    runs.mkdir(parents=True)
+    outside = tmp_path / "outside-run"
+    outside.mkdir()
+    (runs / "MCP-TEST").symlink_to(outside, target_is_directory=True)
+
+    result = harness_pack_review("SPEC.md", str(repo))
+
+    assert result["ok"] is False
+    assert result["error"]["type"] == "invalid_path"
+    assert "run directory escapes .harness/runs" in result["error"]["message"]
+
+
+def test_harness_pack_review_rejects_symlinked_review_pack(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, base_commit, spec_text = _make_repo(tmp_path)
+    _configure_workspace(monkeypatch, tmp_path)
+    _record_green_run(repo, spec_text, base_commit)
+    run_dir = repo / ".harness" / "runs" / "MCP-TEST"
+    outside = tmp_path / "outside-review.md"
+    outside.write_text("# outside\n", encoding="utf-8")
+    (run_dir / "review_pack.md").symlink_to(outside)
+
+    result = harness_pack_review("SPEC.md", str(repo))
+
+    assert result["ok"] is False
+    assert result["error"]["type"] == "invalid_path"
+    assert "review pack path escapes .harness/runs" in result["error"]["message"]
+
+
+def test_harness_pack_review_rejects_malicious_base_commit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, base_commit, spec_text = _make_repo(tmp_path)
+    _configure_workspace(monkeypatch, tmp_path)
+    _record_green_run(repo, spec_text, base_commit)
+    state_path = repo / ".harness" / "runs" / "MCP-TEST" / "state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state["base_commit"] = "--output=/tmp/pwned"
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+
+    result = harness_pack_review("SPEC.md", str(repo))
+
+    assert result["ok"] is False
+    assert result["error"]["type"] == "invalid_run_state"
+    assert "40-character SHA" in result["error"]["message"]
+
+
+def test_tool_errors_strip_local_absolute_paths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, _base, _spec = _make_repo(tmp_path)
+    blocker = repo / "blocker"
+    blocker.write_text("not a directory\n", encoding="utf-8")
+    _configure_workspace(monkeypatch, tmp_path)
+
+    result = harness_scout("SPEC.md", str(repo), output_dir=str(blocker))
+
+    assert result["ok"] is False
+    message = result["error"]["message"]
+    assert str(tmp_path) not in message
+    assert "/Users/" not in message
+    assert "/private/" not in message
+    assert "/tmp/" not in message
+
+
 def test_server_registers_six_controlled_tools() -> None:
     server = build_server()
 
@@ -424,3 +554,63 @@ def test_server_registers_six_controlled_tools() -> None:
         assert "sql" not in properties
         assert "url" not in properties
         assert "command" not in properties
+        assert schemas[name].get("additionalProperties") is False
+
+
+def test_mcp_boundary_rejects_unknown_sql_argument() -> None:
+    server = build_server()
+
+    result = asyncio.run(
+        server.call_tool(
+            "search_controlled_docs",
+            {
+                "target_component": "LM5146",
+                "rev_version": "Rev A",
+                "text": "dead-time",
+                "sql": "SELECT * FROM controlled_docs",
+            },
+        )
+    )
+
+    assert result.is_error is True
+    payload = json.loads(result.content[0].text)
+    assert payload["ok"] is False
+    assert payload["error"]["type"] == "invalid_arguments"
+    assert "sql" in payload["error"]["message"]
+
+
+def test_mcp_boundary_rejects_unknown_command_argument() -> None:
+    server = build_server()
+
+    result = asyncio.run(
+        server.call_tool(
+            "harness_check",
+            {
+                "spec_path": "SPEC.md",
+                "repo_root": ".",
+                "command": "rm -rf /",
+            },
+        )
+    )
+
+    assert result.is_error is True
+    payload = json.loads(result.content[0].text)
+    assert payload["ok"] is False
+    assert payload["error"]["type"] == "invalid_arguments"
+    assert "command" in payload["error"]["message"]
+
+
+def test_mcp_boundary_allows_known_arguments() -> None:
+    server = build_server()
+
+    result = asyncio.run(
+        server.call_tool(
+            "lookup_errata_by_code",
+            {"code": "CPU-3.21", "target_component": "ESP32"},
+        )
+    )
+
+    assert not result.is_error
+    payload = json.loads(result.content[0].text)
+    assert payload["ok"] is True
+    assert payload["result"]["count"] >= 1

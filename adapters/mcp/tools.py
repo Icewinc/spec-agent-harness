@@ -14,6 +14,7 @@ TASK-SPEC it is given; output directories are confined to the repository root.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -44,12 +45,17 @@ from services.rd_gate.seeds import load_seed_payload
 from services.rd_gate.seeds.dvt import load_dvt_limits
 from services.rd_gate.seeds.pin_to_pin import load_pin_to_pin_library
 from services.rd_gate.tools.readonly import ReadOnlyTools
+from spec_agent_harness.cli.main import _record_run
 from spec_agent_harness.domain.spec import (
     SpecParseError,
     TaskSpec,
     parse_task_spec,
 )
-from spec_agent_harness.gates.runner import GateResult, run_gate_commands
+from spec_agent_harness.gates.runner import (
+    GateReport,
+    GateResult,
+    run_gate_commands,
+)
 from spec_agent_harness.gates.scope_guard import (
     ScopeGuardError,
     ScopeViolation,
@@ -59,6 +65,7 @@ from spec_agent_harness.review.escalation import (
     EscalationError,
     load_run_state,
     run_dir_for,
+    sanitize_text,
 )
 from spec_agent_harness.review.sandwich_pack import (
     ReviewPackError,
@@ -72,9 +79,29 @@ from spec_agent_harness.scout.context_pack import (
 
 WORKSPACE_ROOT_ENV = "RD_GATE_MCP_REPO_ROOT"
 _DEFAULT_CONTEXT_PACK = "context_pack.md"
+_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_LOCAL_ABSOLUTE_PATH_RE = re.compile(
+    r"(?:/Users|/home|/private|/var|/tmp|/opt)/[^\s'\"]*"
+)
 
 NonBlankStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 JobType = Literal["esp32_panic", "smps_dvt_release"]
+
+# Arguments accepted by each registered MCP tool. The MCP SDK drops unknown
+# kwargs while validating a callable signature, so the server guard checks the
+# raw request arguments against these sets before dispatch.
+TOOL_ARGUMENT_FIELDS: dict[str, frozenset[str]] = {
+    "search_controlled_docs": frozenset(
+        {"target_component", "rev_version", "text", "limit"}
+    ),
+    "lookup_errata_by_code": frozenset({"code", "target_component"}),
+    "verify_dvt_and_bom": frozenset(
+        {"job_type", "target_component", "rev_version", "input_payload"}
+    ),
+    "harness_check": frozenset({"spec_path", "repo_root"}),
+    "harness_scout": frozenset({"spec_path", "repo_root", "output_dir"}),
+    "harness_pack_review": frozenset({"spec_path", "repo_root"}),
+}
 
 
 class ToolInputError(ValueError):
@@ -136,6 +163,21 @@ def _error(tool: str, kind: str, message: str) -> dict[str, Any]:
     return {"ok": False, "tool": tool, "error": {"type": kind, "message": message}}
 
 
+def argument_error(tool: str, unknown: list[str]) -> dict[str, Any]:
+    """Build the structured error returned for rejected raw MCP arguments."""
+    return _error(
+        tool,
+        "invalid_arguments",
+        "unknown argument(s) for " + tool + ": " + ", ".join(unknown),
+    )
+
+
+def _safe_message(exc: BaseException) -> str:
+    """Remove local absolute paths from an error surfaced across MCP."""
+    text = sanitize_text(str(exc), _configured_workspace_root())
+    return _LOCAL_ABSOLUTE_PATH_RE.sub("<LOCAL_PATH>", text)
+
+
 def _execute(
     tool: str,
     operation: Callable[[], dict[str, Any]],
@@ -143,22 +185,22 @@ def _execute(
     try:
         return {"ok": True, "tool": tool, "result": operation()}
     except ValidationError as exc:
-        return _error(tool, "invalid_arguments", str(exc))
+        return _error(tool, "invalid_arguments", _safe_message(exc))
     except ToolInputError as exc:
-        return _error(tool, exc.kind, str(exc))
+        return _error(tool, exc.kind, _safe_message(exc))
     except SpecParseError as exc:
-        return _error(tool, "invalid_spec", str(exc))
+        return _error(tool, "invalid_spec", _safe_message(exc))
     except (
         ScopeGuardError,
         ContextPackError,
         ReviewPackError,
         EscalationError,
     ) as exc:
-        return _error(tool, "tool_error", str(exc))
+        return _error(tool, "tool_error", _safe_message(exc))
     except OSError as exc:
-        return _error(tool, "io_error", str(exc))
+        return _error(tool, "io_error", _safe_message(exc))
     except Exception as exc:  # noqa: BLE001 - the MCP boundary must not crash
-        return _error(tool, "internal_error", str(exc))
+        return _error(tool, "internal_error", _safe_message(exc))
 
 
 def _configured_workspace_root() -> Path:
@@ -383,6 +425,12 @@ def verify_dvt_and_bom(
             input_payload=input_payload if input_payload is not None else {},
         )
         payload = params.input_payload
+        release_action = payload.get("release_action", False)
+        if not isinstance(release_action, bool):
+            raise ToolInputError(
+                "input_payload.release_action must be a boolean",
+                kind="invalid_arguments",
+            )
         assessment = assess_inputs(
             params.job_type,
             payload,
@@ -428,7 +476,7 @@ def verify_dvt_and_bom(
                 and all(hit.page_num > 0 for hit in evidence),
                 has_active_document=has_active_document,
                 parse_incomplete=assessment.parse_incomplete,
-                release_action=bool(payload.get("release_action", False)),
+                release_action=release_action,
                 fast_path_available=bool(hard_hits),
                 unknown_errata_codes=unknown_codes,
                 synthesis_degraded=False,
@@ -452,40 +500,65 @@ def harness_check(spec_path: str, repo_root: str) -> dict[str, Any]:
         params = HarnessCheckParams(spec_path=spec_path, repo_root=repo_root)
         root = _validate_repo_root(params.repo_root)
         path = _validate_repo_file(params.spec_path, root)
-        _, spec = _load_spec(path)
+        raw, spec = _load_spec(path)
 
         try:
             scope = check_scope(root, spec)
         except ScopeViolation as exc:
-            return {
-                "task_id": spec.task_id,
-                "passed": False,
-                "base_commit": spec.base_commit,
-                "changed_files": list(exc.changed_files),
-                "scope_violations": list(exc.violations),
-                "scope_error": None,
-                "gates": [],
-            }
+            report = GateReport(
+                task_id=spec.task_id,
+                tier=spec.tier,
+                base_commit=spec.base_commit,
+                changed_files=exc.changed_files,
+                scope_violations=exc.violations,
+                scope_error=None,
+                gates=(),
+            )
         except ScopeGuardError as exc:
-            return {
-                "task_id": spec.task_id,
-                "passed": False,
-                "base_commit": spec.base_commit,
-                "changed_files": [],
-                "scope_violations": [],
-                "scope_error": str(exc),
-                "gates": [],
-            }
+            report = GateReport(
+                task_id=spec.task_id,
+                tier=spec.tier,
+                base_commit=spec.base_commit,
+                changed_files=(),
+                scope_violations=(),
+                scope_error=_safe_message(exc),
+                gates=(),
+            )
+        else:
+            gates = run_gate_commands(spec, root)
+            report = GateReport(
+                task_id=spec.task_id,
+                tier=spec.tier,
+                base_commit=scope.base_commit,
+                changed_files=scope.changed_files,
+                scope_violations=(),
+                scope_error=None,
+                gates=gates,
+            )
 
-        gates = run_gate_commands(spec, root)
+        # Same run-state path as the Core ``harness check`` CLI, so a later
+        # ``harness_pack_review`` call can consume the recorded attempt.
+        runs_root = (root / ".harness" / "runs").resolve()
+        if not runs_root.is_relative_to(root):
+            raise ToolInputError(
+                "run state directory escapes repository root",
+                kind="invalid_path",
+            )
+        record_dir = run_dir_for(root, spec.task_id).resolve()
+        if not record_dir.is_relative_to(runs_root):
+            raise ToolInputError(
+                "run state directory escapes .harness/runs",
+                kind="invalid_path",
+            )
+        _record_run(root, raw, spec, report)
         return {
-            "task_id": spec.task_id,
-            "passed": all(gate.passed for gate in gates),
-            "base_commit": scope.base_commit,
-            "changed_files": list(scope.changed_files),
-            "scope_violations": [],
-            "scope_error": None,
-            "gates": [_gate_summary(gate) for gate in gates],
+            "task_id": report.task_id,
+            "passed": report.passed,
+            "base_commit": report.base_commit,
+            "changed_files": list(report.changed_files),
+            "scope_violations": list(report.scope_violations),
+            "scope_error": report.scope_error,
+            "gates": [_gate_summary(gate) for gate in report.gates],
         }
 
     return _execute("harness_check", run)
@@ -544,18 +617,54 @@ def harness_pack_review(spec_path: str, repo_root: str) -> dict[str, Any]:
         path = _validate_repo_file(params.spec_path, root)
         raw, spec = _load_spec(path)
 
-        run_dir = run_dir_for(root, spec.task_id)
+        runs_root = (root / ".harness" / "runs").resolve()
+        if not runs_root.is_relative_to(root):
+            raise ToolInputError(
+                "run directory root escapes repository root",
+                kind="invalid_path",
+            )
+        run_dir = run_dir_for(root, spec.task_id).resolve()
+        if not run_dir.is_relative_to(runs_root):
+            raise ToolInputError(
+                "run directory escapes .harness/runs",
+                kind="invalid_path",
+            )
+        state_path = (run_dir / "state.json").resolve()
+        if not state_path.is_relative_to(runs_root):
+            raise ToolInputError("run state escapes .harness/runs", kind="invalid_path")
+
         state = load_run_state(run_dir)
         if state is None:
             raise ToolInputError(
                 "no run state; run harness check first", kind="tool_error"
             )
+        if state.task_id != spec.task_id:
+            raise ToolInputError(
+                "run state task_id does not match the TASK-SPEC",
+                kind="invalid_run_state",
+            )
+        if not _SHA_RE.fullmatch(state.base_commit):
+            raise ToolInputError(
+                "run state base_commit must be a full 40-character SHA",
+                kind="invalid_run_state",
+            )
         if not is_green_state(state):
             raise ToolInputError("last gate report is not green", kind="tool_error")
-        pack_path = write_review_pack(root, raw, spec, state)
+
+        pack_path = (run_dir / "review_pack.md").resolve()
+        if not pack_path.is_relative_to(runs_root):
+            raise ToolInputError(
+                "review pack path escapes .harness/runs",
+                kind="invalid_path",
+            )
+        written = write_review_pack(root, raw, spec, state).resolve()
+        if not written.is_relative_to(runs_root):
+            raise ToolInputError(
+                "review pack escaped .harness/runs", kind="invalid_path"
+            )
         return {
             "task_id": spec.task_id,
-            "path": _relative(pack_path, root),
+            "path": _relative(written, root),
             "passed": True,
         }
 

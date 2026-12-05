@@ -299,7 +299,9 @@ uv run rd-gate-mcp
 - `harness_scout`：在仓库内生成 context pack；
 - `harness_pack_review`：为已通过的运行生成 sandwich review pack。
 
-安全边界：所有参数使用 Pydantic `extra="forbid"`；不暴露 SQL、任意 URL、任意命令或任意写路径；仓库根默认为启动目录，可用 `RD_GATE_MCP_REPO_ROOT` 指定，`spec_path`/`repo_root`/输出目录必须位于根内并拒绝绝对越界与 `..`；工具异常以结构化错误返回，不崩溃 server。
+安全边界：所有参数使用 Pydantic `extra="forbid"`，MCP 调用层还会在分发前按白名单校验原始 arguments，未知字段直接返回结构化 `invalid_arguments`（不会被 SDK 静默过滤）；不暴露 SQL、任意 URL、任意命令或任意写路径；仓库根默认为启动目录，可用 `RD_GATE_MCP_REPO_ROOT` 指定，`spec_path`/`repo_root`/输出目录必须位于根内并拒绝绝对越界与 `..`；run-state 与 review pack 路径解析后必须留在 `.harness/runs` 内，且 `base_commit` 必须是完整 40 位 SHA；工具异常以结构化错误返回并移除本机绝对路径，不崩溃 server。
+
+信任边界：`harness_check` 会执行仓库内 TASK-SPEC 声明的 `gate_commands`（通过 shell），因此其前提是仓库内 spec 本身可信；MCP 调用参数不能传入任意命令。`harness_check` 与 Core CLI 一样记录 run state，可供后续 `harness_pack_review` 使用。
 
 ## 目录结构
 

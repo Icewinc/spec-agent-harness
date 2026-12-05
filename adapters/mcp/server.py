@@ -7,6 +7,7 @@ optional ``mcp`` extra).
 
 from __future__ import annotations
 
+import json
 import sys
 from typing import TYPE_CHECKING, Any
 
@@ -19,6 +20,8 @@ from adapters.mcp.resources import (
     npi_rules_resource,
 )
 from adapters.mcp.tools import (
+    TOOL_ARGUMENT_FIELDS,
+    argument_error,
     harness_check,
     harness_pack_review,
     harness_scout,
@@ -43,6 +46,47 @@ def _load_server_class() -> type[MCPServer[Any]]:
     except ImportError as exc:
         raise RuntimeError(_MCP_INSTALL_HINT) from exc
     return ServerClass
+
+
+def _install_argument_guard(server: MCPServer[Any]) -> None:
+    """Reject raw MCP arguments outside each tool's allowed field set.
+
+    The SDK's signature-derived model ignores unknown kwargs, so a request
+    carrying ``sql`` or ``command`` would otherwise be filtered away and run
+    successfully. Validate the raw request arguments before dispatch instead.
+    """
+    from mcp.types import CallToolResult, TextContent
+
+    original_call = server.call_tool
+
+    async def guarded_call(
+        name: str,
+        arguments: dict[str, Any],
+        context: Any = None,
+    ) -> Any:
+        allowed = TOOL_ARGUMENT_FIELDS.get(name)
+        if allowed is not None:
+            unknown = sorted(set(arguments) - allowed)
+            if unknown:
+                return CallToolResult(
+                    content=[
+                        TextContent(
+                            type="text",
+                            text=json.dumps(argument_error(name, unknown)),
+                        )
+                    ],
+                    isError=True,
+                )
+        return await original_call(name, arguments, context)
+
+    server.call_tool = guarded_call  # type: ignore[method-assign]
+
+    manager = getattr(server, "_tool_manager", None)
+    if manager is not None:
+        for tool_name in TOOL_ARGUMENT_FIELDS:
+            tool = manager.get_tool(tool_name)
+            if tool is not None:
+                tool.parameters["additionalProperties"] = False
 
 
 def build_server() -> MCPServer[Any]:
@@ -108,6 +152,7 @@ def build_server() -> MCPServer[Any]:
         name="harness_pack_review",
         description=("Build the sandwich review pack for an existing green gate run."),
     )(harness_pack_review)
+    _install_argument_guard(server)
     return server
 
 
