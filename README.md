@@ -338,10 +338,10 @@ spec-agent-harness/
 ## 开发与验收
 
 ```bash
-uv sync --extra platform
+uv sync --extra platform --extra mcp
 uv run ruff check .
 uv run ruff format --check .
-uv run mypy --strict src services
+uv run mypy --strict src services adapters
 uv run pytest
 
 # 前端（控制台）

@@ -7,6 +7,12 @@ import json
 import re
 from typing import Any
 
+import pytest
+
+# The adapter imports the optional MCP SDK; without the extra, skip cleanly
+# instead of failing collection.
+pytest.importorskip("mcp")
+
 from adapters.mcp.resources import (
     AVL_URI,
     CONTROLLED_DOCS_URI,
@@ -16,6 +22,10 @@ from adapters.mcp.resources import (
     npi_rules_resource,
 )
 from adapters.mcp.server import build_server
+from services.rd_gate.domain.pin_to_pin import (
+    ComponentSpec,
+    evaluate_pin_to_pin,
+)
 
 _ABSOLUTE_LOCAL_PATH_RE = re.compile(r"(?:^|[\"'])/(?:Users|home|private|tmp|var|opt)/")
 
@@ -141,3 +151,48 @@ def test_server_reads_each_resource_as_matching_json() -> None:
         contents = asyncio.run(server.read_resource(uri))
         assert len(contents) == 1
         assert json.loads(contents[0].content) == resource()
+
+
+def _domain_pin_to_pin_severities() -> dict[str, str]:
+    """Trigger every domain Pin-to-Pin rule and record its rule id/severity."""
+    old = ComponentSpec(
+        part_number="OLD",
+        manufacturer="Acme Semi",
+        package="P",
+        pin_count=8,
+        voltage_max_v=36.0,
+        current_max_a=2.0,
+        temp_min_c=-40.0,
+        temp_max_c=125.0,
+        rohs=True,
+        safety=True,
+    )
+    new = ComponentSpec(
+        part_number="NEW",
+        manufacturer="Beta Micro",
+        package="Q",
+        pin_count=6,
+        voltage_max_v=30.0,
+        current_max_a=1.0,
+        temp_min_c=-20.0,
+        temp_max_c=105.0,
+        rohs=False,
+        safety=False,
+    )
+    hits = [
+        *evaluate_pin_to_pin(old, new, criticality="standard"),
+        *evaluate_pin_to_pin(None, new, criticality="standard"),
+        *evaluate_pin_to_pin(old, None, criticality="safety"),
+    ]
+    return {hit.rule_id: hit.severity for hit in hits}
+
+
+def test_pin_to_pin_rule_metadata_matches_domain_rules() -> None:
+    payload = npi_rules_resource()
+    exposed = {
+        rule["rule_id"]: rule["severity"]
+        for rule in payload["rules"]
+        if rule["scope"] == "pin_to_pin"
+    }
+
+    assert exposed == _domain_pin_to_pin_severities()

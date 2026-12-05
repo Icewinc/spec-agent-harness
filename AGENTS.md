@@ -27,11 +27,11 @@ Before editing any file, read in this order:
 Run and pass all applicable gates before committing a slice:
 
 ```bash
-# Python Core + Platform (Slices 13–17)
-uv sync --extra platform
+# Python Core + Platform + MCP adapter
+uv sync --extra platform --extra mcp
 uv run ruff check .
 uv run ruff format --check .
-uv run mypy --strict src services
+uv run mypy --strict src services adapters
 uv run pytest
 
 # Optional: real PostgreSQL smoke tests (skipped when unset)
