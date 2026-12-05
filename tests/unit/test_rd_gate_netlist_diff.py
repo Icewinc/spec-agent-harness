@@ -92,7 +92,14 @@ def test_parse_empty_pin_raises() -> None:
 def test_parse_duplicate_pin_raises() -> None:
     text = HEADER + "U1,1,VIN,P,0603,power,\nU1,1,GND,P,0603,ground,\n"
 
-    with pytest.raises(ValueError, match="duplicate pin U1.1"):
+    with pytest.raises(ValueError, match="line 3: duplicate pin U1.1"):
+        parse_netlist_csv(text)
+
+
+def test_parse_reports_physical_line_number_across_blank_lines() -> None:
+    text = HEADER + "\nU1,1,VIN,P,0603,power,\nU1,1,GND,P,0603,ground,\n"
+
+    with pytest.raises(ValueError, match="line 4: duplicate pin U1.1"):
         parse_netlist_csv(text)
 
 
@@ -110,6 +117,14 @@ def test_parse_invalid_voltage_raises() -> None:
         parse_netlist_csv(text)
 
 
+@pytest.mark.parametrize("raw", ["nan", "inf", "-inf", "Infinity"])
+def test_parse_non_finite_voltage_raises(raw: str) -> None:
+    text = HEADER + f"U1,1,VIN,P,0603,power,{raw}\n"
+
+    with pytest.raises(ValueError, match="must be a finite number"):
+        parse_netlist_csv(text)
+
+
 @pytest.mark.parametrize(
     ("net", "expected"),
     [
@@ -121,6 +136,11 @@ def test_parse_invalid_voltage_raises() -> None:
         ("1V8", "power"),
         ("VBUS", "power"),
         ("VDD", "power"),
+        ("VDDA", "power"),
+        ("VDDIO", "power"),
+        ("VCC_3V3", "power"),
+        ("AVDD", "power"),
+        ("-12V", "power"),
         ("GND", "ground"),
         ("AGND", "ground"),
         ("GNDA", "ground"),
@@ -172,6 +192,40 @@ def test_power_rail_reassigned_detects_inferred_power() -> None:
     assert result.findings[0].severity == "hard"
 
 
+def test_power_rail_message_power_to_signal() -> None:
+    old = _doc(_pin("U1", "1", net="VIN", net_class="power"))
+    new = _doc(_pin("U1", "1", net="SENSE", net_class="signal"))
+
+    result = diff_netlists(old, new)
+
+    finding = result.findings[0]
+    assert finding.rule_id == "netlist.power_rail_reassigned"
+    assert "from power net 'VIN' to signal net 'SENSE'" in finding.message
+
+
+def test_power_rail_message_power_to_ground() -> None:
+    old = _doc(_pin("U1", "1", net="VIN", net_class="power"))
+    new = _doc(_pin("U1", "1", net="GND", net_class="ground"))
+
+    result = diff_netlists(old, new)
+
+    finding = result.findings[0]
+    assert finding.rule_id == "netlist.power_rail_reassigned"
+    assert "from power net 'VIN' to ground net 'GND'" in finding.message
+
+
+def test_power_rail_message_between_power_nets() -> None:
+    old = _doc(_pin("U1", "1", net="VIN", net_class="power"))
+    new = _doc(_pin("U1", "1", net="VOUT", net_class="power"))
+
+    result = diff_netlists(old, new)
+
+    finding = result.findings[0]
+    assert finding.rule_id == "netlist.power_rail_reassigned"
+    assert "between power nets from 'VIN' to 'VOUT'" in finding.message
+    assert "power-relevant" not in finding.message
+
+
 def test_power_rail_voltage_changed_is_hard() -> None:
     old = _doc(_pin("U1", "1", net="VIN", net_class="power", voltage=5.0))
     new = _doc(_pin("U1", "1", net="VIN", net_class="power", voltage=3.3))
@@ -183,6 +237,34 @@ def test_power_rail_voltage_changed_is_hard() -> None:
     assert finding.severity == "hard"
     assert finding.old_value == "5"
     assert finding.new_value == "3.3"
+
+
+def test_power_rail_voltage_removed_is_hard() -> None:
+    old = _doc(_pin("U1", "1", net="VIN", net_class="power", voltage=5.0))
+    new = _doc(_pin("U1", "1", net="VIN", net_class="power"))
+
+    result = diff_netlists(old, new)
+
+    finding = result.findings[0]
+    assert finding.rule_id == "netlist.power_rail_voltage_changed"
+    assert finding.severity == "hard"
+    assert finding.old_value == "5"
+    assert finding.new_value is None
+    assert "lost its declared voltage" in finding.message
+
+
+def test_power_rail_voltage_gained_is_hard() -> None:
+    old = _doc(_pin("U1", "1", net="VIN", net_class="power"))
+    new = _doc(_pin("U1", "1", net="VIN", net_class="power", voltage=3.3))
+
+    result = diff_netlists(old, new)
+
+    finding = result.findings[0]
+    assert finding.rule_id == "netlist.power_rail_voltage_changed"
+    assert finding.severity == "hard"
+    assert finding.old_value is None
+    assert finding.new_value == "3.3"
+    assert "gained a declared voltage" in finding.message
 
 
 def test_voltage_change_ignores_non_power_net() -> None:
@@ -221,6 +303,7 @@ def test_new_unconnected_pin_is_warn() -> None:
     assert rules["netlist.unconnected_pin"].severity == "warn"
     assert rules["netlist.unconnected_pin"].refdes == "U1"
     assert rules["netlist.unconnected_pin"].pin == "7"
+    assert "netlist.pin_added" not in rules
 
 
 def test_package_incompatible_when_part_and_package_change() -> None:
@@ -276,6 +359,58 @@ def test_part_number_changed_with_same_package_is_info() -> None:
     assert finding.severity == "info"
     assert finding.old_value == "GRM-A"
     assert finding.new_value == "GRM-B"
+
+
+def test_sparse_component_metadata_uses_first_non_empty() -> None:
+    old = _doc(
+        _pin("Q1", "1", net="VIN", net_class="power", part="", package=""),
+        _pin("Q1", "2", net="SW", part="OLD", package="SOT-23"),
+    )
+    new = _doc(
+        _pin("Q1", "1", net="VIN", net_class="power", part="", package=""),
+        _pin("Q1", "2", net="SW", part="NEW", package="SOT-323"),
+    )
+
+    result = diff_netlists(old, new)
+
+    rules = {finding.rule_id: finding for finding in result.findings}
+    finding = rules["netlist.package_incompatible"]
+    assert finding.severity == "hard"
+    assert finding.pin == "1"
+    assert finding.old_value == "SOT-23"
+    assert finding.new_value == "SOT-323"
+
+
+def test_sparse_component_metadata_still_detects_package_change() -> None:
+    old = _doc(
+        _pin("C1", "1", net="VOUT", net_class="power", part="", package=""),
+        _pin("C1", "2", net="GND", net_class="ground", part="GRM", package="0603"),
+    )
+    new = _doc(
+        _pin("C1", "1", net="VOUT", net_class="power", part="", package=""),
+        _pin("C1", "2", net="GND", net_class="ground", part="GRM", package="1210"),
+    )
+
+    result = diff_netlists(old, new)
+
+    finding = result.findings[0]
+    assert finding.rule_id == "netlist.package_changed"
+    assert finding.severity == "warn"
+
+
+def test_inconsistent_metadata_resolves_to_first_non_empty_deterministically() -> None:
+    old = _doc(
+        _pin("U1", "1", net="VIN", net_class="power", part="A", package="0603"),
+        _pin("U1", "2", net="SIG", part="B", package="0603"),
+    )
+    new = _doc(
+        _pin("U1", "1", net="VIN", net_class="power", part="A", package="0603"),
+        _pin("U1", "2", net="SIG", part="C", package="0603"),
+    )
+
+    result = diff_netlists(old, new)
+
+    assert result.findings == []
 
 
 def test_component_added_and_removed_are_info() -> None:

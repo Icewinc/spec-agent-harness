@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 from typing import get_args
 
 from services.rd_gate.domain.netlist_diff import NetClass, NetlistDocument, NetlistPin
@@ -28,20 +29,20 @@ _NET_CLASSES = frozenset(get_args(NetClass))
 
 def _split_header(text: str) -> tuple[list[str], list[list[str]], list[int]]:
     reader = csv.reader(io.StringIO(text))
+    header: list[str] | None = None
     rows: list[list[str]] = []
     line_numbers: list[int] = []
-    for line_number, row in enumerate(reader, start=1):
-        if line_number == 1:
-            rows.append(row)
-            line_numbers.append(line_number)
+    for row in reader:
+        if header is None:
+            header = row
             continue
         if not row or all(cell.strip() == "" for cell in row):
             continue
         rows.append(row)
-        line_numbers.append(line_number)
-    if not rows:
+        line_numbers.append(reader.line_num)
+    if header is None or not header or all(cell.strip() == "" for cell in header):
         raise ValueError("netlist CSV is empty")
-    return rows[0], rows[1:], line_numbers[1:]
+    return header, rows, line_numbers
 
 
 def _column_map(header: list[str]) -> dict[str, int]:
@@ -61,9 +62,16 @@ def _column_map(header: list[str]) -> dict[str, int]:
     return mapping
 
 
-def _row_record(row: list[str], mapping: dict[str, int], width: int) -> dict[str, str]:
+def _row_record(
+    row: list[str],
+    mapping: dict[str, int],
+    width: int,
+    line_number: int,
+) -> dict[str, str]:
     if len(row) > width:
-        raise ValueError(f"row has {len(row)} columns but header has {width}")
+        raise ValueError(
+            f"line {line_number}: row has {len(row)} columns but header has {width}"
+        )
     padded = row + [""] * (width - len(row))
     return {name: padded[index].strip() for name, index in mapping.items()}
 
@@ -77,7 +85,7 @@ def parse_netlist_csv(text: str) -> NetlistDocument:
     pins: list[NetlistPin] = []
     seen: set[tuple[str, str]] = set()
     for row, line_number in zip(rows, line_numbers, strict=True):
-        record = _row_record(row, mapping, width)
+        record = _row_record(row, mapping, width, line_number)
         refdes = record["refdes"]
         pin_name = record["pin"]
         if not refdes:
@@ -105,6 +113,11 @@ def parse_netlist_csv(text: str) -> NetlistDocument:
                 raise ValueError(
                     f"line {line_number}: invalid voltage {raw_voltage!r}"
                 ) from None
+            if not math.isfinite(voltage):
+                raise ValueError(
+                    f"line {line_number}: invalid voltage {raw_voltage!r}; "
+                    "must be a finite number"
+                )
 
         pins.append(
             NetlistPin(

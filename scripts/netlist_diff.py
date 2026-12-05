@@ -41,6 +41,10 @@ def _render_json(result: NetlistDiffResult) -> str:
     return json.dumps(result.model_dump(mode="json"), ensure_ascii=False, indent=2)
 
 
+def _md_cell(value: str) -> str:
+    return value.replace("|", "\\|").replace("\n", " ")
+
+
 def _render_markdown(result: NetlistDiffResult) -> str:
     lines = [
         "# Netlist diff",
@@ -51,10 +55,15 @@ def _render_markdown(result: NetlistDiffResult) -> str:
     for finding in result.findings:
         old_value = finding.old_value if finding.old_value is not None else "-"
         new_value = finding.new_value if finding.new_value is not None else "-"
-        lines.append(
-            f"| {finding.severity} | {finding.rule_id} | {finding.refdes} | "
-            f"{finding.pin} | {old_value} | {new_value} |"
+        cells = (
+            finding.severity,
+            finding.rule_id,
+            finding.refdes,
+            finding.pin,
+            old_value,
+            new_value,
         )
+        lines.append("| " + " | ".join(_md_cell(cell) for cell in cells) + " |")
     summary = result.summary
     lines.extend(
         [

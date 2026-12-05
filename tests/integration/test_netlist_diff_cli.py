@@ -63,6 +63,8 @@ def test_example_cli_matches_expected_findings() -> None:
         "netlist.pin_became_unconnected",
         "netlist.package_incompatible",
     } <= rules
+    assert "NaN" not in result.stdout
+    assert "Infinity" not in result.stdout
 
 
 def test_cli_defaults_to_json_and_supports_markdown() -> None:
@@ -112,3 +114,37 @@ def test_cli_rejects_missing_file_with_nonzero_exit(tmp_path: Path) -> None:
 
     assert result.returncode == 2
     assert "Error:" in result.stderr
+
+
+def test_cli_rejects_non_finite_voltage(tmp_path: Path) -> None:
+    bad = tmp_path / "nan.csv"
+    bad.write_text(
+        "refdes,pin,net,part_number,package,net_class,voltage\n"
+        "U1,1,VIN,P,0603,power,nan\n",
+        encoding="utf-8",
+    )
+
+    result = _run(
+        str(EXAMPLES / "old.csv"),
+        str(bad),
+        "--format",
+        "json",
+    )
+
+    assert result.returncode == 2
+    assert "must be a finite number" in result.stderr
+    assert result.stdout == ""
+
+
+def test_cli_escapes_pipe_characters_in_markdown(tmp_path: Path) -> None:
+    header = "refdes,pin,net,part_number,package,net_class,voltage\n"
+    old = tmp_path / "old.csv"
+    new = tmp_path / "new.csv"
+    old.write_text(header + "U1,1,SIG|A,P,0603,signal,\n", encoding="utf-8")
+    new.write_text(header + "U1,1,SIG|B,P,0603,signal,\n", encoding="utf-8")
+
+    result = _run(str(old), str(new), "--format", "markdown")
+
+    assert result.returncode == 0, result.stderr
+    assert "SIG\\|A" in result.stdout
+    assert "SIG\\|B" in result.stdout

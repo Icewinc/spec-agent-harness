@@ -13,6 +13,7 @@ output.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -28,7 +29,8 @@ _GROUND_NET_NAMES = frozenset(
 _POWER_NET_NAMES = frozenset(
     {"VIN", "VOUT", "VBUS", "VDD", "VCC", "VBAT", "VEE", "VPP", "VREF"}
 )
-_POWER_RAIL_RE = re.compile(r"^\d+(?:\.\d+)?V\d*$")
+_POWER_NET_PREFIXES = ("VDD", "VCC", "AVDD", "DVDD")
+_POWER_RAIL_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?V\d*$")
 _UNCONNECTED_NETS = frozenset({"", "NC"})
 
 
@@ -101,7 +103,11 @@ def infer_net_class(net: str) -> NetClass:
         return "power"
     if token in _GROUND_NET_NAMES or token.startswith(("GND", "AGND", "DGND", "VSS")):
         return "ground"
-    if token in _POWER_NET_NAMES or _POWER_RAIL_RE.match(token):
+    if (
+        token in _POWER_NET_NAMES
+        or token.startswith(_POWER_NET_PREFIXES)
+        or _POWER_RAIL_RE.match(token)
+    ):
         return "power"
     return "signal"
 
@@ -122,26 +128,58 @@ def _pin_key(pin: NetlistPin) -> tuple[str, str]:
     return (pin.refdes, pin.pin)
 
 
-def _component_map(document: NetlistDocument) -> dict[str, NetlistPin]:
-    """Pick the first pin by ``(refdes, pin)`` as each component's representative."""
-    representatives: dict[str, NetlistPin] = {}
+@dataclass(frozen=True)
+class _Component:
+    """Deterministic component-level metadata for one refdes."""
+
+    refdes: str
+    pin: str
+    part_number: str
+    package: str
+
+
+def _component_map(document: NetlistDocument) -> dict[str, _Component]:
+    """Collapse a document to one metadata record per refdes.
+
+    The representative pin is the first pin in ``(refdes, pin)`` order. When
+    only some rows carry ``part_number``/``package``, the first non-empty value
+    in that same order is used. Conflicting non-empty metadata is resolved by
+    that deterministic first-value rule rather than being guessed.
+    """
+    grouped: dict[str, list[NetlistPin]] = {}
     for pin in sorted(document.pins, key=_pin_key):
-        representatives.setdefault(pin.refdes, pin)
-    return representatives
+        grouped.setdefault(pin.refdes, []).append(pin)
+    components: dict[str, _Component] = {}
+    for refdes, pins in grouped.items():
+        components[refdes] = _Component(
+            refdes=refdes,
+            pin=pins[0].pin,
+            part_number=next((pin.part_number for pin in pins if pin.part_number), ""),
+            package=next((pin.package for pin in pins if pin.package), ""),
+        )
+    return components
 
 
 def _power_net_voltages(
     document: NetlistDocument,
-) -> dict[str, tuple[float, str, str]]:
-    """Map each power net name to its first declared voltage and source pin."""
-    voltages: dict[str, tuple[float, str, str]] = {}
+) -> dict[str, tuple[float | None, str, str]]:
+    """Map each power net name to its declared voltage and a source pin.
+
+    Nets with no declared voltage are still included with ``None`` so a
+    transition between "declared" and "undeclared" is not silently dropped.
+    The source is the first by ``(refdes, pin)`` that declares a voltage, or
+    the first power pin when no row declares one.
+    """
+    grouped: dict[str, list[NetlistPin]] = {}
     for pin in sorted(document.pins, key=_pin_key):
-        if pin.voltage is None:
-            continue
         net = pin.net.strip()
         if not net or effective_net_class(pin) != "power":
             continue
-        voltages.setdefault(net, (pin.voltage, pin.refdes, pin.pin))
+        grouped.setdefault(net, []).append(pin)
+    voltages: dict[str, tuple[float | None, str, str]] = {}
+    for net, pins in grouped.items():
+        source = next((pin for pin in pins if pin.voltage is not None), pins[0])
+        voltages[net] = (source.voltage, source.refdes, source.pin)
     return voltages
 
 
@@ -169,6 +207,25 @@ def _finding(
     )
 
 
+def _power_rail_message(
+    old_pin: NetlistPin,
+    new_pin: NetlistPin,
+    old_class: NetClass,
+    new_class: NetClass,
+) -> str:
+    prefix = f"{old_pin.refdes}.{old_pin.pin} moved"
+    if old_class == "power" and new_class == "power":
+        return f"{prefix} between power nets from {old_pin.net!r} to {new_pin.net!r}"
+    if old_class == "power" and new_class == "ground":
+        return f"{prefix} from power net {old_pin.net!r} to ground net {new_pin.net!r}"
+    if old_class == "power" and new_class == "signal":
+        return f"{prefix} from power net {old_pin.net!r} to signal net {new_pin.net!r}"
+    return (
+        f"{prefix} from {old_class} net {old_pin.net!r} "
+        f"to {new_class} net {new_pin.net!r}"
+    )
+
+
 def _net_changes(
     old_pins: dict[tuple[str, str], NetlistPin],
     new_pins: dict[tuple[str, str], NetlistPin],
@@ -189,8 +246,7 @@ def _net_changes(
                 _finding(
                     "netlist.power_rail_reassigned",
                     "hard",
-                    f"{old_pin.refdes}.{old_pin.pin} moved from net "
-                    f"{old_pin.net!r} to power-relevant net {new_pin.net!r}",
+                    _power_rail_message(old_pin, new_pin, old_class, new_class),
                     old_pin.refdes,
                     old_pin.pin,
                     old_pin.net,
@@ -227,16 +283,31 @@ def _voltage_changes(
             continue
         refdes = min(old_refdes, new_refdes)
         pin = old_pin if refdes == old_refdes else new_pin
+        if old_value is None:
+            assert new_value is not None
+            message = (
+                f"Power net {net!r} gained a declared voltage of "
+                f"{_format_float(new_value)} V; the old netlist had none"
+            )
+        elif new_value is None:
+            message = (
+                f"Power net {net!r} lost its declared voltage of "
+                f"{_format_float(old_value)} V"
+            )
+        else:
+            message = (
+                f"Power net {net!r} voltage changed from "
+                f"{_format_float(old_value)} V to {_format_float(new_value)} V"
+            )
         findings.append(
             _finding(
                 "netlist.power_rail_voltage_changed",
                 "hard",
-                f"Power net {net!r} voltage changed from "
-                f"{_format_float(old_value)} V to {_format_float(new_value)} V",
+                message,
                 refdes,
                 pin,
-                _format_float(old_value),
-                _format_float(new_value),
+                None if old_value is None else _format_float(old_value),
+                None if new_value is None else _format_float(new_value),
             )
         )
     return findings
@@ -284,8 +355,8 @@ def _unconnected_pins(
 
 
 def _package_changes(
-    old_components: dict[str, NetlistPin],
-    new_components: dict[str, NetlistPin],
+    old_components: dict[str, _Component],
+    new_components: dict[str, _Component],
 ) -> list[NetlistFinding]:
     findings: list[NetlistFinding] = []
     for refdes in sorted(old_components.keys() & new_components.keys()):
@@ -380,6 +451,9 @@ def _info_changes(
         }
         for pin_name in sorted(new_ref_pins.keys() - old_ref_pins.keys()):
             new_pin = new_ref_pins[pin_name]
+            if is_unconnected(new_pin.net):
+                # Already reported by the unconnected-pin warn rule.
+                continue
             findings.append(
                 _finding(
                     "netlist.pin_added",
