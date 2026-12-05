@@ -7,7 +7,11 @@ import json
 import pytest
 
 from services.rd_gate.domain.assess import assess_inputs, collect_payload_changes
-from services.rd_gate.domain.bom_rules import BomChangeItem, Criticality
+from services.rd_gate.domain.bom_rules import (
+    BomChangeItem,
+    Criticality,
+    evaluate_bom_changes,
+)
 from services.rd_gate.domain.dvt_rules import RuleHit
 from services.rd_gate.domain.pin_to_pin import (
     ComponentSpec,
@@ -524,6 +528,75 @@ def test_note_criticality_upgrades_unknown_part_to_safety_hard() -> None:
     )
     assert [hit.rule_id for hit in pin_hits] == ["pin_to_pin.unknown_safety_part"]
     assert pin_hits[0].severity == "hard"
+
+
+def test_duplicate_note_fills_voltage_and_triggers_downgrade() -> None:
+    payload = {
+        "bom_diff": [
+            {
+                "refdes": "Q1",
+                "criticality": "standard",
+                "old_part_number": "IPB017N06N3G",
+                "new_part_number": "IPB017N03N3G",
+            }
+        ],
+        "bom_notes": ["Q1 原 IPB017N06N3G 换成 IPB017N03N3G，60V→30V"],
+    }
+
+    merged = collect_payload_changes(payload)
+    assert len(merged.changes) == 1
+    assert merged.changes[0].old_voltage_rating_v == 60.0
+    assert merged.changes[0].new_voltage_rating_v == 30.0
+
+    assessment = assess_inputs("smps_dvt_release", payload, load_dvt_limits())
+    assert "bom.voltage_rating_downgraded" in {
+        hit.rule_id for hit in assessment.rule_hits
+    }
+
+
+def test_duplicate_note_fills_tolerance_and_triggers_loosening() -> None:
+    payload = {
+        "bom_diff": [
+            {
+                "refdes": "R12",
+                "criticality": "key",
+                "old_part_number": "RC0603FR-0710KL",
+                "new_part_number": "RC0603JR-0710KL",
+            }
+        ],
+        "bom_notes": [
+            "R12 key RC0603FR-0710KL replaced by RC0603JR-0710KL, ±1% -> ±5%"
+        ],
+    }
+
+    merged = collect_payload_changes(payload)
+    assert len(merged.changes) == 1
+    assert merged.changes[0].old_tolerance_pct == 1.0
+    assert merged.changes[0].new_tolerance_pct == 5.0
+
+    assessment = assess_inputs("smps_dvt_release", payload, load_dvt_limits())
+    assert "bom.tolerance_loosened" in {hit.rule_id for hit in assessment.rule_hits}
+
+
+def test_duplicate_entry_fills_alternates_for_key_part_check() -> None:
+    sparse = {
+        "refdes": "Q2",
+        "criticality": "key",
+        "old_part_number": "A1B2C3",
+        "new_part_number": "D4E5F6",
+        "alternates": [],
+    }
+    with_alternates = {
+        **sparse,
+        "alternates": ["D4E5F6", "A0B1C2"],
+    }
+
+    merged = collect_payload_changes({"bom_diff": [sparse, with_alternates]})
+    assert len(merged.changes) == 1
+    assert merged.changes[0].alternates == ["D4E5F6", "A0B1C2"]
+
+    hits = evaluate_bom_changes(merged.changes)
+    assert "bom.key_part_outside_alternates" not in {hit.rule_id for hit in hits}
 
 
 def test_unparsed_bom_notes_still_mark_parse_incomplete() -> None:

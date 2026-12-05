@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from services.rd_gate.domain.assess import collect_payload_changes
 from services.rd_gate.domain.bom_rules import evaluate_bom_changes
 from services.rd_gate.llm.router import (
     HttpRequest,
@@ -464,6 +465,91 @@ def test_executor_deduplicates_repeated_safety_bom_hits() -> None:
     ]
     assert len(bom_hits) == 1
     assert len(pin_hits) == 1
+
+
+def test_executor_merges_note_voltage_into_sparse_bom_diff() -> None:
+    nominal = {
+        "pwm_freq_khz": 100.0,
+        "dead_time_ns": 150.0,
+        "adc_vout_offset_mv": 3.2,
+        "output_ripple_mvpp": 62.0,
+        "full_load_efficiency_pct": 93.2,
+        "load_regulation_pct": 0.35,
+        "transient_overshoot_pct": 2.4,
+        "ocp_trip_pct": 120.0,
+        "mosfet_temp_rise_c": 37.5,
+        "hipot_leakage_ma": 0.28,
+    }
+    repo = _FakeJobRepository()
+    executor = JobExecutor(
+        repo,  # type: ignore[arg-type]
+        embedder=HashEmbedder(),
+        router=ModelRouter(_settings()),
+    )
+
+    asyncio.run(
+        executor.run_job(
+            _EmptyConn(),  # type: ignore[arg-type]
+            job_id="job-bom-voltage-merge",
+            job_type="smps_dvt_release",
+            target_component="LM5146",
+            rev_version="Rev A",
+            input_payload={
+                "measurements": nominal,
+                "bom_diff": [
+                    {
+                        "refdes": "Q1",
+                        "criticality": "standard",
+                        "old_part_number": "IPB017N06N3G",
+                        "new_part_number": "IPB017N03N3G",
+                    }
+                ],
+                "bom_notes": ["Q1 原 IPB017N06N3G 换成 IPB017N03N3G，60V→30V"],
+            },
+        )
+    )
+
+    assert repo.completed is not None
+    assert repo.completed["gate_decision"] == "FALLBACK"
+    voltage_hits = [
+        event
+        for event in repo.events
+        if event["step_name"] == "FAST_RULE_CHECK"
+        and event["payload"].get("rule_id") == "bom.voltage_rating_downgraded"
+    ]
+    assert len(voltage_hits) == 1
+
+
+def test_note_extracted_alternates_and_voltages_fill_sparse_bom_diff() -> None:
+    note = "关键件 Q2 备选 A0B1C2，用 IPB017N03N3G 替换 IPB017N06N3G（60V 降为 30V）"
+    extracted = _ground_and_normalise(
+        note,
+        BomNoteExtraction(
+            refdes="Q2",
+            old_part_number="IPB017N06N3G",
+            new_part_number="IPB017N03N3G",
+            criticality="key",
+            alternates=["A0B1C2"],
+            old_voltage_rating_v=60.0,
+            new_voltage_rating_v=30.0,
+        ),
+    )
+    sparse = {
+        "refdes": "Q2",
+        "criticality": "standard",
+        "old_part_number": "IPB017N06N3G",
+        "new_part_number": "IPB017N03N3G",
+        "alternates": [],
+    }
+
+    merged = collect_payload_changes({"bom_diff": [sparse, extracted.model_dump()]})
+
+    assert len(merged.changes) == 1
+    change = merged.changes[0]
+    assert change.criticality == "key"
+    assert change.alternates == ["A0B1C2"]
+    assert change.old_voltage_rating_v == 60.0
+    assert change.new_voltage_rating_v == 30.0
 
 
 def test_executor_bom_extract_failure_skips_synthesis_and_falls_back() -> None:

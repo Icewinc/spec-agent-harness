@@ -62,13 +62,46 @@ def _change_key(change: BomChangeItem) -> tuple[str, str, str]:
     )
 
 
+def _merge_duplicate(
+    existing: BomChangeItem,
+    incoming: BomChangeItem,
+) -> BomChangeItem:
+    """Fill gaps in the retained entry and keep the highest criticality."""
+    updates: dict[str, Any] = {}
+    if (
+        _CRITICALITY_RANK[incoming.criticality]
+        > _CRITICALITY_RANK[existing.criticality]
+    ):
+        updates["criticality"] = incoming.criticality
+    if (
+        existing.old_voltage_rating_v is None
+        and incoming.old_voltage_rating_v is not None
+    ):
+        updates["old_voltage_rating_v"] = incoming.old_voltage_rating_v
+    if (
+        existing.new_voltage_rating_v is None
+        and incoming.new_voltage_rating_v is not None
+    ):
+        updates["new_voltage_rating_v"] = incoming.new_voltage_rating_v
+    if existing.old_tolerance_pct is None and incoming.old_tolerance_pct is not None:
+        updates["old_tolerance_pct"] = incoming.old_tolerance_pct
+    if existing.new_tolerance_pct is None and incoming.new_tolerance_pct is not None:
+        updates["new_tolerance_pct"] = incoming.new_tolerance_pct
+    if not existing.alternates and incoming.alternates:
+        updates["alternates"] = list(incoming.alternates)
+    if not updates:
+        return existing
+    return existing.model_copy(update=updates)
+
+
 def collect_payload_changes(input_payload: Mapping[str, Any]) -> PayloadBomChanges:
     """Merge ``bom_diff`` and parseable ``bom_notes`` into unique changes.
 
     A substitution present in both sources is evaluated once. The first
     occurrence (structured ``bom_diff`` before notes) supplies the other
-    fields, while a higher-criticality duplicate upgrades the retained entry so
-    a safety note can never be suppressed by a standard structured entry.
+    fields; a duplicate fills any missing voltage/tolerance/alternates and
+    upgrades criticality, so a note can never be suppressed by a sparser
+    structured entry.
     """
     parse_incomplete = False
     changes: list[BomChangeItem] = []
@@ -81,14 +114,7 @@ def collect_payload_changes(input_payload: Mapping[str, Any]) -> PayloadBomChang
             index_by_key[key] = len(changes)
             changes.append(change)
             return
-        existing = changes[existing_index]
-        if (
-            _CRITICALITY_RANK[change.criticality]
-            > _CRITICALITY_RANK[existing.criticality]
-        ):
-            changes[existing_index] = existing.model_copy(
-                update={"criticality": change.criticality}
-            )
+        changes[existing_index] = _merge_duplicate(changes[existing_index], change)
 
     bom_diff = input_payload.get("bom_diff", [])
     if isinstance(bom_diff, list):
