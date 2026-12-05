@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from services.rd_gate.evals.baseline import (
+    BaselineBomOutcome,
     BaselineResult,
     baseline_decide,
     live_baseline_decide,
@@ -34,6 +35,7 @@ from services.rd_gate.evals.runner import guardrail_decide, run_evaluation
 
 __all__ = [
     "AdversarialCaseOutcome",
+    "BaselineBomOutcome",
     "BaselineResult",
     "CaseOutcome",
     "EvalCase",

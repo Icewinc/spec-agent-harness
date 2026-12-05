@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -26,11 +26,23 @@ OPENAI_MODE = "openai_compatible"
 LIVE_MODE = "live_llm"
 VALID_MODES = (OFFLINE_MODE, OPENAI_MODE)
 
+FailureKind = Literal["schema", "grounding", "timeout", "other"]
+
 _JSON_FALLBACK_INSTRUCTION = (
     "Respond with a single valid JSON object only, without markdown fences."
 )
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
+
+
+@dataclass(frozen=True)
+class StructuredCallDiagnostics(Generic[ModelT]):
+    """Outcome of a structured-output call with failure category and raw text."""
+
+    parsed: ModelT | None = None
+    failure_kind: FailureKind | None = None
+    failure_detail: str | None = None
+    raw_output: str | None = None
 
 
 @dataclass(frozen=True)
@@ -439,6 +451,81 @@ class ModelRouter:
 
         raise LlmInvocationError(f"OpenAI-compatible call failed: {last_error}")
 
+    def complete_structured_with_diagnostics(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        response_model: type[ModelT],
+        use_fast_model: bool = False,
+        validator: Callable[[ModelT], None] | None = None,
+    ) -> StructuredCallDiagnostics[ModelT]:
+        """Request JSON structured output and return parsed model or failure info."""
+        if self._settings.mode != OPENAI_MODE:
+            return StructuredCallDiagnostics(
+                parsed=None,
+                failure_kind="other",
+                failure_detail="structured output disabled in offline_deterministic mode",
+            )
+
+        attempts = 1 + self._settings.max_retries
+        last_kind: FailureKind = "other"
+        last_detail: str | None = None
+        last_raw: str | None = None
+
+        for _ in range(attempts):
+            raw_content: str | None = None
+            try:
+                msg = self._post_chat_once(
+                    messages=messages,
+                    json_mode=True,
+                    use_fast_model=use_fast_model,
+                )
+            except TimeoutError as exc:
+                last_kind = "timeout"
+                last_detail = str(exc) or "request timed out"
+                continue
+            except (TransportHttpError, urllib.error.URLError, OSError) as exc:
+                last_kind = "other"
+                last_detail = str(exc)
+                continue
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                last_kind = "schema"
+                last_detail = str(exc)
+                continue
+
+            raw_content = msg.content
+            last_raw = raw_content
+            try:
+                if raw_content is None:
+                    raise ValueError("structured output response had no content")
+                cleaned = strip_json_fences(raw_content)
+                data: Any = json.loads(cleaned)
+                parsed = response_model.model_validate(data)
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                last_kind = "schema"
+                last_detail = str(exc)
+                continue
+
+            if validator is not None:
+                try:
+                    validator(parsed)
+                except (TypeError, ValueError) as exc:
+                    last_kind = "grounding"
+                    last_detail = str(exc)
+                    continue
+
+            return StructuredCallDiagnostics(
+                parsed=parsed,
+                raw_output=raw_content,
+            )
+
+        return StructuredCallDiagnostics(
+            parsed=None,
+            failure_kind=last_kind,
+            failure_detail=last_detail,
+            raw_output=last_raw,
+        )
+
     def complete_structured(
         self,
         *,
@@ -448,37 +535,12 @@ class ModelRouter:
         validator: Callable[[ModelT], None] | None = None,
     ) -> ModelT | None:
         """Request JSON structured output and validate it, returning None on failure."""
-        if self._settings.mode != OPENAI_MODE:
-            return None
-
-        attempts = 1 + self._settings.max_retries
-        for _ in range(attempts):
-            try:
-                msg = self._post_chat_once(
-                    messages=messages,
-                    json_mode=True,
-                    use_fast_model=use_fast_model,
-                )
-                if msg.content is None:
-                    raise ValueError("structured output response had no content")
-                cleaned = strip_json_fences(msg.content)
-                data: Any = json.loads(cleaned)
-                parsed = response_model.model_validate(data)
-                if validator is not None:
-                    validator(parsed)
-                return parsed
-            except (
-                TransportHttpError,
-                urllib.error.URLError,
-                TimeoutError,
-                OSError,
-                TypeError,
-                ValueError,
-                json.JSONDecodeError,
-            ):
-                continue
-
-        return None
+        return self.complete_structured_with_diagnostics(
+            messages=messages,
+            response_model=response_model,
+            use_fast_model=use_fast_model,
+            validator=validator,
+        ).parsed
 
     def synthesize(
         self,

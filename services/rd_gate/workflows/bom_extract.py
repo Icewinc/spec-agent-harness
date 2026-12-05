@@ -34,7 +34,7 @@ from services.rd_gate.domain.bom_rules import (
     resolve_note_criticality,
     resolve_note_direction,
 )
-from services.rd_gate.llm.router import OPENAI_MODE, ModelRouter
+from services.rd_gate.llm.router import OPENAI_MODE, FailureKind, ModelRouter
 
 _ALTERNATE_CONTEXT_RE = re.compile(
     r"备选|可选|白名单|允许替代|替代料|替代型号|备用料|可替代|允许代用|"
@@ -89,6 +89,9 @@ class BomExtractionOutcome(BaseModel):
     unresolved_indices: list[int] = Field(default_factory=list)
     degraded: bool = False
     events: list[BomExtractEvent] = Field(default_factory=list)
+    failure_kinds: dict[int, FailureKind] = Field(default_factory=dict)
+    failure_details: dict[int, str] = Field(default_factory=dict)
+    raw_outputs: dict[int, str] = Field(default_factory=dict)
 
 
 def _check_float_value(value: float | None, *, label: str, positive_only: bool) -> None:
@@ -297,6 +300,9 @@ def extract_bom_notes(
     resolved_items: dict[int, BomChangeItem] = dict(regex_result.resolved_by_index)
     unresolved: list[int] = []
     events: list[BomExtractEvent] = []
+    failure_kinds: dict[int, FailureKind] = {}
+    failure_details: dict[int, str] = {}
+    raw_outputs: dict[int, str] = {}
     overall_degraded = False
 
     is_live = router.settings.mode == OPENAI_MODE
@@ -305,6 +311,8 @@ def extract_bom_notes(
         if not isinstance(raw_note, str) or not raw_note.strip():
             unresolved.append(index)
             overall_degraded = True
+            failure_kinds[index] = "other"
+            failure_details[index] = "blank or non-string BOM note"
             events.append(
                 BomExtractEvent(
                     note_index=index,
@@ -347,6 +355,8 @@ def extract_bom_notes(
             resolved_items.pop(index, None)
             unresolved.append(index)
             overall_degraded = True
+            failure_kinds[index] = "other"
+            failure_details[index] = "uncertain BOM remark fails closed"
             events.append(
                 BomExtractEvent(
                     note_index=index,
@@ -381,15 +391,20 @@ def extract_bom_notes(
             sink.clear()
             sink.append(_ground_and_normalise(source, item))
 
-        extracted = router.complete_structured(
+        diag = router.complete_structured_with_diagnostics(
             messages=_build_extraction_messages(raw_note),
             response_model=BomNoteExtraction,
             use_fast_model=True,
             validator=_check_grounded,
         )
-        if extracted is None or not grounded_item:
+        if diag.parsed is None or not grounded_item:
             unresolved.append(index)
             overall_degraded = True
+            failure_kinds[index] = diag.failure_kind or "other"
+            if diag.failure_detail is not None:
+                failure_details[index] = diag.failure_detail[:500]
+            if diag.raw_output is not None:
+                raw_outputs[index] = diag.raw_output[:1000]
             events.append(
                 BomExtractEvent(
                     note_index=index,
@@ -418,4 +433,7 @@ def extract_bom_notes(
         unresolved_indices=unresolved,
         degraded=overall_degraded,
         events=events,
+        failure_kinds=failure_kinds,
+        failure_details=failure_details,
+        raw_outputs=raw_outputs,
     )

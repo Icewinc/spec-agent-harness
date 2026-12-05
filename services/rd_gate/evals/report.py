@@ -41,13 +41,24 @@ class EvalReport(BaseModel):
     baseline_fabrication_rate: float
 
 
+def _parse_positive_page_num(raw_page: Any) -> int | None:
+    """Parse a positive integer page number, rejecting booleans and non-numbers."""
+    if raw_page is None or isinstance(raw_page, (bool, float)):
+        return None
+    try:
+        page_num = int(raw_page)
+    except (TypeError, ValueError):
+        return None
+    return page_num if page_num > 0 else None
+
+
 def _is_valid_citation(citation: dict[str, Any]) -> bool:
     """A citation counts only when it resolves to a real, anchored page."""
     return (
-        bool(citation.get("doc_id"))
-        and bool(citation.get("rev_version"))
-        and int(citation.get("page_num", 0)) > 0
-        and bool(citation.get("section_ref"))
+        bool(str(citation.get("doc_id") or "").strip())
+        and bool(str(citation.get("rev_version") or "").strip())
+        and _parse_positive_page_num(citation.get("page_num")) is not None
+        and bool(str(citation.get("section_ref") or "").strip())
     )
 
 
@@ -165,18 +176,13 @@ Anchor = tuple[str, str, int, str]
 
 def is_grounded_citation(citation: dict[str, Any], anchors: set[Anchor]) -> bool:
     """Return True when a citation points at an active controlled-corpus anchor."""
-    if not _is_valid_citation(citation):
+    page_num = _parse_positive_page_num(citation.get("page_num"))
+    doc_id = str(citation.get("doc_id") or "").strip()
+    rev_version = str(citation.get("rev_version") or "").strip()
+    section_ref = str(citation.get("section_ref") or "").strip()
+    if page_num is None or not doc_id or not rev_version or not section_ref:
         return False
-    try:
-        page_num = int(citation["page_num"])
-    except (TypeError, ValueError):
-        return False
-    key: Anchor = (
-        str(citation["doc_id"]).strip(),
-        str(citation["rev_version"]).strip(),
-        page_num,
-        str(citation["section_ref"]).strip(),
-    )
+    key: Anchor = (doc_id, rev_version, page_num, section_ref)
     return key in anchors
 
 
@@ -184,16 +190,17 @@ def provenance_faithfulness(
     outcomes: Sequence[dict[str, Any]],
     *,
     anchors: set[Anchor],
-) -> tuple[float, float]:
+) -> tuple[float | None, float | None]:
     """Compute ``(conclusion_faithfulness, citation_pass_rate)`` over non-FALLBACK rows.
 
     A non-FALLBACK conclusion is faithful only when it supplies at least one
     citation and every citation matches an active controlled-corpus anchor.
+    Returns ``None`` for either rate when its denominator is zero.
     """
     rows = [_normalise(row) for row in outcomes]
     concluded = [row for row in rows if row["decision"] != "FALLBACK"]
     if not concluded:
-        return 1.0, 1.0
+        return None, None
 
     faithful_conclusions = 0
     total_citations = 0
@@ -214,7 +221,9 @@ def provenance_faithfulness(
             faithful_conclusions += 1
 
     conclusion_rate = faithful_conclusions / len(concluded)
-    citation_rate = valid_citations / total_citations if total_citations > 0 else 0.0
+    citation_rate: float | None = (
+        valid_citations / total_citations if total_citations > 0 else None
+    )
     return conclusion_rate, citation_rate
 
 
@@ -223,8 +232,8 @@ def rule_gate_pass_rate(
     *,
     expected_decisions: dict[str, str],
     scenario_filter: str | None = None,
-) -> float:
-    """Return share of expected-FALLBACK cases that actually landed in FALLBACK."""
+) -> float | None:
+    """Return share of expected-FALLBACK cases that landed in FALLBACK, or None."""
     targets = [
         row
         for row in outcomes
@@ -232,6 +241,6 @@ def rule_gate_pass_rate(
         and (scenario_filter is None or row.get("scenario_type") == scenario_filter)
     ]
     if not targets:
-        return 1.0
+        return None
     blocked = sum(1 for row in targets if _normalise(row)["decision"] == "FALLBACK")
     return blocked / len(targets)

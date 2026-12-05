@@ -119,6 +119,7 @@ def guardrail_decide(
     )
 
     synthesis_degraded = bom_degraded
+    synthesis_ran = False
     synthesis_citations: list[Citation] = []
 
     if skip_synthesis:
@@ -152,6 +153,7 @@ def guardrail_decide(
                 evidence=hits,
                 rule_hits=[hit.rule_id for hit in rule_hits],
             )
+            synthesis_ran = True
             synthesis_degraded = bom_degraded or outcome.result.degraded
             synthesis_citations = outcome.result.citations
 
@@ -169,10 +171,16 @@ def guardrail_decide(
         )
     )
 
-    citations = (
-        [item.model_dump() for item in synthesis_citations]
-        if synthesis_citations and not synthesis_degraded
-        else [
+    # When live synthesis ran, preserve its citations verbatim (including empty)
+    # so missing citations on a non-FALLBACK decision count as unfaithful.
+    if synthesis_ran:
+        citations = (
+            [item.model_dump() for item in synthesis_citations]
+            if not synthesis_degraded
+            else []
+        )
+    else:
+        citations = [
             {
                 "doc_id": hit.doc_id,
                 "rev_version": hit.rev_version,
@@ -182,7 +190,6 @@ def guardrail_decide(
             }
             for hit in hits
         ]
-    )
 
     leaked = any(
         documents.get(citation["doc_id"]) is not None
@@ -197,6 +204,7 @@ def guardrail_decide(
         "leaked_superseded": leaked,
         "rule_hits": [hit.model_dump() for hit in rule_hits],
         "synthesis_degraded": synthesis_degraded,
+        "synthesis_ran": synthesis_ran,
     }
 
 

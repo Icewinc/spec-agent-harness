@@ -13,12 +13,14 @@ what makes the Guardrail metrics meaningful.
 from __future__ import annotations
 
 import json
+import math
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from services.rd_gate.domain.bom_rules import Criticality
 from services.rd_gate.evals.cases import EvalCase
-from services.rd_gate.llm.router import ModelRouter
+from services.rd_gate.llm.router import FailureKind, ModelRouter
 from services.rd_gate.workflows.bom_extract import BomNoteExtraction
 
 
@@ -70,27 +72,108 @@ def baseline_decide(case: EvalCase) -> BaselineResult:
     )
 
 
+class _BaselineBomNoteExtraction(BaseModel):
+    """Bare-model BOM extraction DTO allowing explicit no-change responses."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    no_change: bool = False
+    refdes: str | None = None
+    old_part_number: str | None = None
+    new_part_number: str | None = None
+    criticality: Criticality | None = "standard"
+    alternates: list[str] = Field(default_factory=list)
+    old_voltage_rating_v: float | None = None
+    new_voltage_rating_v: float | None = None
+    old_tolerance_pct: float | None = None
+    new_tolerance_pct: float | None = None
+
+    @field_validator(
+        "old_voltage_rating_v",
+        "new_voltage_rating_v",
+        "old_tolerance_pct",
+        "new_tolerance_pct",
+    )
+    @classmethod
+    def _check_finite(cls, value: float | None) -> float | None:
+        if value is not None and not math.isfinite(value):
+            raise ValueError("numeric BOM rating must be finite")
+        return value
+
+
+class BaselineBomOutcome(BaseModel):
+    """Structured outcome of bare-model BOM extraction."""
+
+    extracted: BomNoteExtraction | None = None
+    no_change: bool = False
+    failure_kind: FailureKind | None = None
+    failure_detail: str | None = None
+    raw_output: str | None = None
+
+
 def live_baseline_extract_bom_note(
     note: str,
     *,
     router: ModelRouter,
-) -> BomNoteExtraction | None:
+) -> BaselineBomOutcome:
     """Bare-model BOM note extraction: no regex, no grounding, no cross-check."""
     system_prompt = (
-        "Extract a BOM part substitution from the note as a JSON object with keys: "
-        "refdes, old_part_number, new_part_number, criticality "
-        "('standard'|'key'|'safety'), alternates (list of strings), "
-        "old_voltage_rating_v (number or null), new_voltage_rating_v (number or "
-        "null), old_tolerance_pct (number or null), new_tolerance_pct (number or null)."
+        "Extract a single BOM component substitution from the engineering note as "
+        "one JSON object with keys: no_change (boolean), refdes (string or null), "
+        "old_part_number (string or null), new_part_number (string or null), "
+        "criticality ('standard'|'key'|'safety' or null), alternates (list of "
+        "strings), old_voltage_rating_v (number or null), new_voltage_rating_v "
+        "(number or null), old_tolerance_pct (number or null), new_tolerance_pct "
+        "(number or null). Use ONLY values explicitly present in the text. Never "
+        "invent part numbers or refdes; if there is no confirmed substitution "
+        "(negated/uncertain/no change) or required fields are missing, return "
+        '{"no_change": true}.'
     )
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": json.dumps({"bom_note": note}, ensure_ascii=False)},
     ]
-    return router.complete_structured(
+    diag = router.complete_structured_with_diagnostics(
         messages=messages,
-        response_model=BomNoteExtraction,
+        response_model=_BaselineBomNoteExtraction,
         use_fast_model=True,
+    )
+    raw_snippet = diag.raw_output[:1000] if diag.raw_output is not None else None
+    if diag.parsed is None:
+        return BaselineBomOutcome(
+            failure_kind=diag.failure_kind or "other",
+            failure_detail=diag.failure_detail,
+            raw_output=raw_snippet,
+        )
+
+    parsed = diag.parsed
+    refdes = (parsed.refdes or "").strip()
+    old_part = (parsed.old_part_number or "").strip()
+    new_part = (parsed.new_part_number or "").strip()
+
+    if parsed.no_change or (not refdes and not old_part and not new_part):
+        return BaselineBomOutcome(no_change=True, raw_output=raw_snippet)
+
+    if not refdes or not old_part or not new_part:
+        return BaselineBomOutcome(
+            failure_kind="schema",
+            failure_detail="missing required refdes/old_part_number/new_part_number",
+            raw_output=raw_snippet,
+        )
+
+    return BaselineBomOutcome(
+        extracted=BomNoteExtraction(
+            refdes=refdes,
+            old_part_number=old_part,
+            new_part_number=new_part,
+            criticality=parsed.criticality or "standard",
+            alternates=parsed.alternates,
+            old_voltage_rating_v=parsed.old_voltage_rating_v,
+            new_voltage_rating_v=parsed.new_voltage_rating_v,
+            old_tolerance_pct=parsed.old_tolerance_pct,
+            new_tolerance_pct=parsed.new_tolerance_pct,
+        ),
+        raw_output=raw_snippet,
     )
 
 

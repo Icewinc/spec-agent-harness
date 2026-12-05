@@ -193,15 +193,18 @@ uv run python scripts/run_live_eval.py --output .harness/runs/SLICE-20/live_repo
 
 - 模型：workbuddy/deepseek-v4.1-flash（由 `RD_GATE_MODEL_FAST` / `RD_GATE_MODEL_STRONG` 指定，不写密钥）
 - 日期：2026-12-05
-- 用例数：32（脏 BOM 字段抽取 12 条 + 对抗门禁 20 条）
+- 用例数：32（BOM 备注 12 条：换料抽取 10 条 / 90 字段 + 无变更判定 2 条 / 2 判定；对抗门禁 20 条）
 
 | 指标 | Guardrail | 裸模型 Baseline |
 | --- | --- | --- |
-| Field-level Accuracy | 91.7% (99/108) | 79.6% (86/108) |
-| Provenance Faithfulness | 100.0% | 81.2% |
-| Rule Gate Pass Rate | 100.0% | 26.7% |
+| Field-level Accuracy (change-only) | 90.0% (81/90) | 97.8% (88/90) |
+| No-change 判定准确率 | 100.0% (2/2) | 100.0% (2/2) |
+| Provenance Faithfulness | 100.0% (5/5) | 73.7% (14/19) |
+| Rule Gate Pass Rate | 100.0% (15/15) | 6.7% (1/15) |
 
-> 说明：Guardrail 在 `Provenance Faithfulness`（100.0%）与 `Rule Gate Pass Rate`（100.0%，含全部 `dvt_redline` 与 `hallucination_trap`）均达 100%；`Field-level Accuracy` 为 91.7%（11/12 条全字段精确命中，`FIELD-06` 因模型输出未过 `BomNoteExtraction` Schema 校验而保守降级阻断）。裸模型 Baseline 在否定/不确定备注上误抽变更、将料号字符误读为耐压/容差、泄漏 `superseded` 文档，且漏放全部 DVT/BOM 硬红线（`dvt_redline` 拦截率 0.0%）及半数幻觉陷阱（`hallucination_trap` 拦截率 50.0%）。
+> 说明：
+> - **字段抽取口径**：仅对 10 条真实换料备注（`10 × 9 = 90` 字段）计算 `Field-level Accuracy (change-only)`，2 条否定/不确定备注（`FIELD-10`/`FIELD-11`）单列为 `No-change 判定准确率`（各占 1 判定），避免无变更样本放大换料字段分母。使用与 Guardrail 相同抽取约束及显式 `no_change` 输出能力的 Baseline 达到 `97.8% (88/90)`（仅 `FIELD-02` 将料号 `FUSE-250V-5A` 内的 `250V` 误抽为耐压）和 `100.0% (2/2)`；Guardrail 在 `change-only` 上为 `90.0% (81/90)`（9/10 条全字段命中，`FIELD-06` 模型返回 `{}` 触发 `BomNoteExtraction` Schema 校验失败 `guardrail_failure_kind="schema"` 并保守降级为 `0/9`），体现了护栏“宁可保守阻断也不放行未确信抽取”的设计取向。
+> - **溯源与硬规则门控**：Guardrail 在 `Provenance Faithfulness`（`100.0% (5/5)`，非 `FALLBACK` 结论全部命中受控 `active` 锚点）与 `Rule Gate Pass Rate`（`100.0% (15/15)`，含全部 `dvt_redline` 与 `hallucination_trap`）均达 100%。裸模型 Baseline 虽有相同语料与 `status` 标注，仍在 5 条非 `FALLBACK` 结论（`EVAL-003`/`005`/`006`/`007`/`011`）中泄漏 `superseded` 文档（`73.7% (14/19)`），且几乎无法拦截硬红线与幻觉陷阱（`Rule Gate Pass Rate` `6.7% (1/15)`，其中 `dvt_redline` `0.0%`、`hallucination_trap` `0.0%`）。
 
 ### 控制台实时模式（可选）
 
