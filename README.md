@@ -270,6 +270,12 @@ uv run python scripts/netlist_diff.py examples/netlist-diff/old.net examples/net
 
 另有新增/删除器件、引脚增删和信号网络变更等 info 级记录，便于完整审计。差异是数据而非脚本失败，发现差异时退出码仍为 0；输入非法或文件不可读时返回非零。
 
+## Pin-to-Pin 参数库与硬校验（v1.2）
+
+版本化参数库位于 [`services/rd_gate/seeds/pin_to_pin.json`](services/rd_gate/seeds/pin_to_pin.json)，含 `source`、`rev` 与规范化料号键（大写、去首尾空格）。每个料号记录 `part_number`、`manufacturer`、`package`、`pin_count`、`voltage_max_v`、`current_max_a`、`temp_min_c`/`temp_max_c`、`rohs`、`safety`，数值单位分别为 V/A/℃。
+
+替代料逐项硬校验：封装不同、引脚数不同、耐压降低、温区未覆盖原范围、额定电流降低、RoHS 丢失、安规标志丢失均报 hard；料号不在库中时普通件报 warn、安规件报 hard。`smps_dvt_release` 的在线 executor 与离线 evals 使用同一判定路径，命中 hard 直接走现有快通道/FALLBACK，不新增状态机分支。
+
 ## 目录结构
 
 ```text

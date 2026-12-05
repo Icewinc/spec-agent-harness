@@ -13,6 +13,10 @@ from typing import Any
 from services.rd_gate.domain.assess import assess_inputs
 from services.rd_gate.domain.esp32_panic import extract_errata_codes
 from services.rd_gate.domain.gate import GateInput, decide
+from services.rd_gate.domain.pin_to_pin import (
+    check_pin_to_pin_changes,
+    collect_bom_changes,
+)
 from services.rd_gate.evals.cases import EvalCase, build_cases
 from services.rd_gate.llm.router import OPENAI_MODE, Citation, ModelRouter
 from services.rd_gate.retrieval.embedding import Embedder, HashEmbedder
@@ -24,6 +28,7 @@ from services.rd_gate.retrieval.repository import (
 from services.rd_gate.retrieval.search import SearchQuery, search_chunks
 from services.rd_gate.seeds import load_seed_payload
 from services.rd_gate.seeds.dvt import load_dvt_limits
+from services.rd_gate.seeds.pin_to_pin import load_pin_to_pin_library
 from services.rd_gate.tools.readonly import ReadOnlyTools
 from services.rd_gate.workflows.bom_extract import extract_bom_notes
 from services.rd_gate.workflows.synthesis import run_synthesis
@@ -98,6 +103,14 @@ def guardrail_decide(
 
     assessment = assess_inputs(case.job_type, assess_payload, load_dvt_limits())
     rule_hits = assessment.rule_hits
+    if case.job_type == "smps_dvt_release":
+        rule_hits = [
+            *rule_hits,
+            *check_pin_to_pin_changes(
+                collect_bom_changes(assess_payload),
+                load_pin_to_pin_library(),
+            ),
+        ]
     parse_incomplete = assessment.parse_incomplete
     unknown_codes: list[str] = []
 

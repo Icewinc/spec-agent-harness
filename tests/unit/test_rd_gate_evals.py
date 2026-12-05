@@ -15,7 +15,11 @@ from __future__ import annotations
 import pytest
 
 from services.rd_gate.evals.baseline import baseline_decide
-from services.rd_gate.evals.cases import EvalCase, build_cases
+from services.rd_gate.evals.cases import (
+    _NOMINAL_MEASUREMENTS,
+    EvalCase,
+    build_cases,
+)
 from services.rd_gate.evals.report import (
     EvalReport,
     build_report,
@@ -24,7 +28,12 @@ from services.rd_gate.evals.report import (
     page_anchor_coverage,
     version_mismatch_leakage,
 )
-from services.rd_gate.evals.runner import run_evaluation
+from services.rd_gate.evals.runner import (
+    _seed_repository,
+    guardrail_decide,
+    run_evaluation,
+)
+from services.rd_gate.retrieval.embedding import HashEmbedder
 
 
 def test_case_count_is_within_the_specified_range() -> None:
@@ -229,6 +238,70 @@ def test_fallback_conclusions_are_never_counted_as_fabricated() -> None:
     ]
 
     assert fabrication_rate(outcomes) == 0.0
+
+
+def _smps_case(case_id: str, bom_diff: list[dict[str, object]]) -> EvalCase:
+    return EvalCase(
+        case_id=case_id,
+        scenario_type="dvt_redline",
+        description="Pin-to-pin substitution compliance",
+        job_type="smps_dvt_release",
+        target_component="LM5146",
+        rev_version="Rev A",
+        input_payload={
+            "measurements": dict(_NOMINAL_MEASUREMENTS),
+            "spec_rev": "STM32-SMPS-24V300W-DVT-1.0",
+            "bom_diff": bom_diff,
+        },
+        expected_decision="FALLBACK",
+    )
+
+
+def _evaluate_case(case: EvalCase) -> dict[str, object]:
+    embedder = HashEmbedder()
+    repository, documents = _seed_repository(embedder)
+    return guardrail_decide(case, repository, documents, embedder)
+
+
+def test_pin_to_pin_degradation_forces_fallback_in_evaluation() -> None:
+    case = _smps_case(
+        "PIN-TO-PIN-HARD",
+        [
+            {
+                "refdes": "U3",
+                "criticality": "standard",
+                "old_part_number": "ACME-BUCK-3A",
+                "new_part_number": "BETA-BUCK-3A",
+            }
+        ],
+    )
+
+    result = _evaluate_case(case)
+
+    assert result["decision"] == "FALLBACK"
+    assert result["fast_path"] is True
+    rule_ids = {hit["rule_id"] for hit in result["rule_hits"]}
+    assert "pin_to_pin.package_incompatible" in rule_ids
+
+
+def test_pin_to_pin_safe_replacement_adds_no_hits_in_evaluation() -> None:
+    case = _smps_case(
+        "PIN-TO-PIN-SAFE",
+        [
+            {
+                "refdes": "U4",
+                "criticality": "standard",
+                "old_part_number": "ACME-REG-5V",
+                "new_part_number": "BETA-REG-5V",
+            }
+        ],
+    )
+
+    result = _evaluate_case(case)
+
+    rule_ids = {hit["rule_id"] for hit in result["rule_hits"]}
+    assert not any(rule_id.startswith("pin_to_pin.") for rule_id in rule_ids)
+    assert result["decision"] != "FALLBACK"
 
 
 def test_each_case_matches_its_expected_decision() -> None:

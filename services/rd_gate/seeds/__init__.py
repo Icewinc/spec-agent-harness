@@ -22,6 +22,7 @@ from services.rd_gate.retrieval.embedding import (
     HashEmbedder,
     hash_embedding,
 )
+from services.rd_gate.seeds.pin_to_pin import load_pin_to_pin_library
 
 if TYPE_CHECKING:
     from psycopg import AsyncConnection
@@ -35,6 +36,7 @@ __all__ = [
     "SeedLoadResult",
     "SeedPayload",
     "hash_embedding",
+    "load_pin_to_pin_library",
     "load_seed_payload",
     "load_seeds",
     "vector_literal",
