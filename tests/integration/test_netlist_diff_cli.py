@@ -99,7 +99,7 @@ def test_kicad_input_override_matches_auto_detection() -> None:
     explicit = _run(
         str(EXAMPLES / "old.net"),
         str(EXAMPLES / "new.net"),
-        "--format",
+        "--input-format",
         "kicad",
     )
 
@@ -110,7 +110,7 @@ def test_kicad_input_override_matches_auto_detection() -> None:
 
 def test_kicad_malformed_input_exits_nonzero(tmp_path: Path) -> None:
     bad = tmp_path / "bad.net"
-    bad.write_text("(kicad_netlist (components", encoding="utf-8")
+    bad.write_text('(export (version "E") (components', encoding="utf-8")
 
     result = _run(
         str(EXAMPLES / "old.net"),
@@ -132,12 +132,32 @@ def test_csv_input_override_on_net_extension(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    result = _run(str(fake), str(fake), "--format", "csv")
+    result = _run(str(fake), str(fake), "--input-format", "csv")
 
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
     assert payload["findings"] == []
     assert "cannot detect netlist format" not in result.stderr
+
+
+def test_unknown_suffix_requires_explicit_input_format(tmp_path: Path) -> None:
+    text = (
+        "refdes,pin,net,part_number,package,net_class,voltage\nU1,1,VIN,P,0603,power,\n"
+    )
+    old = tmp_path / "old.txt"
+    new = tmp_path / "new.txt"
+    old.write_text(text, encoding="utf-8")
+    new.write_text(text, encoding="utf-8")
+
+    auto = _run(str(old), str(new))
+    assert auto.returncode == 2
+    assert "cannot detect netlist format" in auto.stderr
+    assert "specify --input-format" in auto.stderr
+    assert "fmt=" not in auto.stderr
+
+    explicit = _run(str(old), str(new), "--input-format", "csv")
+    assert explicit.returncode == 0, explicit.stderr
+    assert json.loads(explicit.stdout)["findings"] == []
 
 
 def test_cli_defaults_to_json_and_supports_markdown() -> None:

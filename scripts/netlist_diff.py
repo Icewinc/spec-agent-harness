@@ -4,9 +4,9 @@ Usage:
     uv run python scripts/netlist_diff.py old.csv new.csv [--format json|markdown]
     uv run python scripts/netlist_diff.py old.net new.net [--format json|markdown]
 
-Input format is detected from the file suffix. ``--format csv`` or
-``--format kicad`` overrides detection (and emits JSON). A difference is data,
-not a script failure, so a successful diff exits 0 even when hard findings are
+Input format is detected from the file suffix; ``--input-format csv|kicad``
+overrides it. ``--format`` only controls output. A difference is data, not a
+script failure, so a successful diff exits 0 even when hard findings are
 present. Malformed input or unreadable files exit 2.
 """
 
@@ -27,11 +27,8 @@ from services.rd_gate.plugins.netlist_diff.service import (
     diff_netlist_files,
 )
 
-_INPUT_FORMATS = ("csv", "kicad")
-_OUTPUT_FORMATS = ("json", "markdown")
 
-
-def _input_format(value: str) -> NetlistFormat | None:
+def _input_format(value: str | None) -> NetlistFormat | None:
     if value == "csv":
         return "csv"
     if value == "kicad":
@@ -47,12 +44,15 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("new", type=Path, help="Updated netlist path.")
     parser.add_argument(
         "--format",
-        choices=(*_OUTPUT_FORMATS, *_INPUT_FORMATS),
+        choices=("json", "markdown"),
         default="json",
-        help=(
-            "Output format json|markdown, or input-format override csv|kicad "
-            "(the latter emits JSON). Default: json."
-        ),
+        help="Output format (default: json).",
+    )
+    parser.add_argument(
+        "--input-format",
+        choices=("csv", "kicad"),
+        default=None,
+        help="Override suffix-based input format detection.",
     )
     return parser.parse_args(argv)
 
@@ -106,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
         result = diff_netlist_files(
             args.old,
             args.new,
-            fmt=_input_format(args.format),
+            input_format=_input_format(args.input_format),
         )
     except (OSError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

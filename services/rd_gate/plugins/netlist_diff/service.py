@@ -36,14 +36,17 @@ def detect_netlist_format(path: str | Path) -> NetlistFormat:
     if fmt is None:
         raise ValueError(
             f"cannot detect netlist format for {file_path.name!r} "
-            f"(suffix {suffix!r}); pass fmt='csv' or 'kicad'"
+            f"(suffix {suffix!r}); specify --input-format csv or kicad"
         )
     return fmt
 
 
-def _load_document(path: str | Path, fmt: NetlistFormat | None) -> NetlistDocument:
+def _load_document(
+    path: str | Path,
+    input_format: NetlistFormat | None,
+) -> NetlistDocument:
     text = Path(path).read_text(encoding="utf-8-sig")
-    resolved = fmt if fmt is not None else detect_netlist_format(path)
+    resolved = input_format if input_format is not None else detect_netlist_format(path)
     if resolved == "kicad":
         return parse_kicad_netlist(text)
     return parse_netlist_csv(text)
@@ -52,13 +55,13 @@ def _load_document(path: str | Path, fmt: NetlistFormat | None) -> NetlistDocume
 def diff_netlist_files(
     old_path: str | Path,
     new_path: str | Path,
-    fmt: NetlistFormat | None = None,
+    input_format: NetlistFormat | None = None,
 ) -> NetlistDiffResult:
     """Read two netlists and return the deterministic diff between them.
 
-    ``fmt`` overrides suffix-based detection for both files; when omitted each
-    file is detected independently from its own suffix.
+    ``input_format`` overrides suffix-based detection for both files; when
+    omitted each file is detected independently from its own suffix.
     """
-    old_document = _load_document(old_path, fmt)
-    new_document = _load_document(new_path, fmt)
+    old_document = _load_document(old_path, input_format)
+    new_document = _load_document(new_path, input_format)
     return diff_netlists(old_document, new_document)

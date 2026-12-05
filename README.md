@@ -256,7 +256,7 @@ uv run python scripts/build_demo_bundle.py
 uv run python scripts/netlist_diff.py examples/netlist-diff/old.csv examples/netlist-diff/new.csv --format json
 ```
 
-KiCad 网表按文件后缀（`.net` / `.kicad_net`）自动识别，也可用 `--format csv|kicad` 显式覆盖输入格式（此时输出 JSON）：
+KiCad 网表按文件后缀（`.net` / `.kicad_net`）自动识别，也可用 `--input-format csv|kicad` 显式覆盖输入格式；`--format` 只控制输出（json/markdown）：
 
 ```bash
 uv run python scripts/netlist_diff.py examples/netlist-diff/old.net examples/netlist-diff/new.net --format json
