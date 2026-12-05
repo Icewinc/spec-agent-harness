@@ -81,7 +81,8 @@ WORKSPACE_ROOT_ENV = "RD_GATE_MCP_REPO_ROOT"
 _DEFAULT_CONTEXT_PACK = "context_pack.md"
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _LOCAL_ABSOLUTE_PATH_RE = re.compile(
-    r"(?:/Users|/home|/private|/var|/tmp|/opt)/[^\s'\"]*"
+    r"(?:/Users|/home|/private|/var|/tmp|/opt|/root|/etc|/srv|/mnt)/[^\s'\"]*"
+    r"|\b[A-Za-z]:\\[^\s'\"]*"
 )
 
 NonBlankStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -502,6 +503,21 @@ def harness_check(spec_path: str, repo_root: str) -> dict[str, Any]:
         path = _validate_repo_file(params.spec_path, root)
         raw, spec = _load_spec(path)
 
+        # Validate the run-state destination before any gate command can run:
+        # an unsafe or symlinked .harness path must not cause gate side effects.
+        runs_root = (root / ".harness" / "runs").resolve()
+        if not runs_root.is_relative_to(root):
+            raise ToolInputError(
+                "run state directory escapes repository root",
+                kind="invalid_path",
+            )
+        record_dir = run_dir_for(root, spec.task_id).resolve()
+        if not record_dir.is_relative_to(runs_root):
+            raise ToolInputError(
+                "run state directory escapes .harness/runs",
+                kind="invalid_path",
+            )
+
         try:
             scope = check_scope(root, spec)
         except ScopeViolation as exc:
@@ -538,18 +554,8 @@ def harness_check(spec_path: str, repo_root: str) -> dict[str, Any]:
 
         # Same run-state path as the Core ``harness check`` CLI, so a later
         # ``harness_pack_review`` call can consume the recorded attempt.
-        runs_root = (root / ".harness" / "runs").resolve()
-        if not runs_root.is_relative_to(root):
-            raise ToolInputError(
-                "run state directory escapes repository root",
-                kind="invalid_path",
-            )
-        record_dir = run_dir_for(root, spec.task_id).resolve()
-        if not record_dir.is_relative_to(runs_root):
-            raise ToolInputError(
-                "run state directory escapes .harness/runs",
-                kind="invalid_path",
-            )
+        # ``_record_run`` is a Core private helper; if its signature changes,
+        # this adapter must be updated in lockstep.
         _record_run(root, raw, spec, report)
         return {
             "task_id": report.task_id,

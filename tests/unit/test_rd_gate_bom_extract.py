@@ -163,6 +163,40 @@ def test_openai_mode_routes_only_unresolved_notes_to_fast_model() -> None:
     assert all(ev.resolved and not ev.degraded for ev in outcome.events)
 
 
+def test_field_06_prompt_requests_minimal_object_for_complete_pair() -> None:
+    requests: list[HttpRequest] = []
+
+    def fake_transport(req: HttpRequest) -> str:
+        requests.append(req)
+        return _openai_envelope(
+            json.dumps(
+                {
+                    "refdes": "Q1",
+                    "old_part_number": "A1B2C3",
+                    "new_part_number": "D4E5F6",
+                    "criticality": "standard",
+                    "old_voltage_rating_v": 60.0,
+                    "new_voltage_rating_v": 30.0,
+                }
+            )
+        )
+
+    router = ModelRouter(_settings(mode="openai_compatible"), transport=fake_transport)
+    outcome = extract_bom_notes(
+        ["库存 A0B1C2，Q1 用 30V 新料 D4E5F6 替换 60V 旧料 A1B2C3"],
+        router=router,
+    )
+
+    assert len(requests) == 1
+    system_prompt = requests[0].body["messages"][0]["content"]
+    assert "unrelated inventory" in system_prompt
+    assert "minimal parsable object" in system_prompt
+    assert "Return {} only when" in system_prompt
+    assert outcome.degraded is False
+    assert len(outcome.changes) == 1
+    assert outcome.changes[0].refdes == "Q1"
+
+
 @pytest.mark.parametrize(
     "bad_body",
     [
@@ -284,6 +318,59 @@ class _FakeJobRepository:
 
     async def fail_job(self, conn: Any, *, job_id: str, reason: str) -> None:
         self.failed_reason = reason
+
+
+def test_executor_merges_duplicate_bom_diff_and_note_once() -> None:
+    nominal = {
+        "pwm_freq_khz": 100.0,
+        "dead_time_ns": 150.0,
+        "adc_vout_offset_mv": 3.2,
+        "output_ripple_mvpp": 62.0,
+        "full_load_efficiency_pct": 93.2,
+        "load_regulation_pct": 0.35,
+        "transient_overshoot_pct": 2.4,
+        "ocp_trip_pct": 120.0,
+        "mosfet_temp_rise_c": 37.5,
+        "hipot_leakage_ma": 0.28,
+    }
+    repo = _FakeJobRepository()
+    executor = JobExecutor(
+        repo,  # type: ignore[arg-type]
+        embedder=HashEmbedder(),
+        router=ModelRouter(_settings()),
+    )
+
+    asyncio.run(
+        executor.run_job(
+            _EmptyConn(),  # type: ignore[arg-type]
+            job_id="job-bom-dedupe",
+            job_type="smps_dvt_release",
+            target_component="LM5146",
+            rev_version="Rev A",
+            input_payload={
+                "measurements": nominal,
+                "bom_diff": [
+                    {
+                        "refdes": "Q3",
+                        "criticality": "standard",
+                        "old_part_number": "ACME-BUCK-3A",
+                        "new_part_number": "BETA-BUCK-3A",
+                    }
+                ],
+                "bom_notes": ["Q3 ACME-BUCK-3A 替换为 BETA-BUCK-3A"],
+            },
+        )
+    )
+
+    assert repo.completed is not None
+    assert repo.completed["gate_decision"] == "FALLBACK"
+    pin_hits = [
+        event
+        for event in repo.events
+        if event["step_name"] == "FAST_RULE_CHECK"
+        and event["payload"].get("rule_id") == "pin_to_pin.package_incompatible"
+    ]
+    assert len(pin_hits) == 1
 
 
 def test_executor_bom_extract_failure_skips_synthesis_and_falls_back() -> None:

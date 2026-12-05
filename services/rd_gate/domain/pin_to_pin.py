@@ -8,6 +8,7 @@ degraded replacement becomes a hard rule hit before any model is involved.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import Any
 
@@ -40,7 +41,16 @@ class ComponentSpec(BaseModel):
     safety: bool
 
     @model_validator(mode="after")
-    def _check_temperature_range(self) -> ComponentSpec:
+    def _check_numeric_values(self) -> ComponentSpec:
+        numeric_fields = (
+            ("voltage_max_v", self.voltage_max_v),
+            ("current_max_a", self.current_max_a),
+            ("temp_min_c", self.temp_min_c),
+            ("temp_max_c", self.temp_max_c),
+        )
+        for name, value in numeric_fields:
+            if not math.isfinite(value):
+                raise ValueError(f"{name} must be finite")
         if self.temp_min_c >= self.temp_max_c:
             raise ValueError("temp_min_c must be below temp_max_c")
         return self
@@ -55,11 +65,16 @@ class PinToPinLibrary(BaseModel):
 
     @model_validator(mode="after")
     def _check_part_keys(self) -> PinToPinLibrary:
-        for key in self.parts:
+        for key, spec in self.parts.items():
             if _normalise_part_number(key) != key:
                 raise ValueError(
                     f"part key {key!r} must be normalised (uppercase, no "
                     "surrounding whitespace)"
+                )
+            if spec.part_number != key:
+                raise ValueError(
+                    f"part key {key!r} does not match ComponentSpec.part_number "
+                    f"{spec.part_number!r}"
                 )
         return self
 
@@ -174,14 +189,17 @@ def evaluate_pin_to_pin(
             )
         )
     if (old.safety or criticality == "safety") and not new.safety:
-        hits.append(
-            _hit(
-                "safety_lost",
-                "hard",
+        if old.safety:
+            message = (
                 f"Replacement {new.part_number} lost the safety qualification "
-                f"declared by {old.part_number}",
+                f"declared by {old.part_number}"
             )
-        )
+        else:
+            message = (
+                f"Replacement {new.part_number} is not safety-qualified for a "
+                f"safety-critical substitution of {old.part_number}"
+            )
+        hits.append(_hit("safety_lost", "hard", message))
     return hits
 
 
@@ -203,19 +221,40 @@ def check_pin_to_pin_changes(
     return hits
 
 
+def _change_key(change: BomChangeItem) -> tuple[str, str, str]:
+    return (
+        change.refdes.strip().upper(),
+        change.old_part_number.strip().upper(),
+        change.new_part_number.strip().upper(),
+    )
+
+
 def collect_bom_changes(input_payload: Mapping[str, Any]) -> list[BomChangeItem]:
     """Assemble the substitutions already resolved from a job payload.
 
     Both the online executor and the offline evaluation call this before
     :func:`check_pin_to_pin_changes`, so structured ``bom_diff`` items and
-    deterministically parsed ``bom_notes`` feed the same compliance path.
+    deterministically parsed ``bom_notes`` feed the same compliance path. A
+    substitution present in both sources is checked once; the first occurrence
+    in ``bom_diff`` order wins so the structured payload stays authoritative.
     """
     changes: list[BomChangeItem] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    def _append(change: BomChangeItem) -> None:
+        key = _change_key(change)
+        if key in seen:
+            return
+        seen.add(key)
+        changes.append(change)
+
     bom_diff = input_payload.get("bom_diff")
     if isinstance(bom_diff, list):
-        changes.extend(BomChangeItem.model_validate(item) for item in bom_diff)
+        for item in bom_diff:
+            _append(BomChangeItem.model_validate(item))
     bom_notes = input_payload.get("bom_notes")
     if isinstance(bom_notes, list):
         string_notes = [note for note in bom_notes if isinstance(note, str)]
-        changes.extend(parse_bom_notes(string_notes).changes)
+        for change in parse_bom_notes(string_notes).changes:
+            _append(change)
     return changes

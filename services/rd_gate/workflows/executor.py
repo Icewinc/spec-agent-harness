@@ -457,10 +457,15 @@ class JobExecutor:
 
         findings = [hit.message for hit in rule_hits]
         findings.extend(synthesis_findings)
-        citations_payload = (
-            [item.model_dump() for item in synthesis_citations]
-            if synthesis_citations and not synthesis_degraded
-            else [
+        # Production keeps retrieval evidence when synthesis returns no validated
+        # citations, so the result is still auditable. The evaluation computes
+        # provenance over model citations only; this explicit source label keeps
+        # the two semantics from being confused.
+        if synthesis_citations and not synthesis_degraded:
+            citations_payload = [item.model_dump() for item in synthesis_citations]
+            citations_source = "synthesis"
+        elif evidence:
+            citations_payload = [
                 {
                     "doc_id": item.doc_id,
                     "rev_version": item.rev_version,
@@ -470,11 +475,15 @@ class JobExecutor:
                 }
                 for item in evidence
             ]
-        )
+            citations_source = "retrieval_fallback"
+        else:
+            citations_payload = []
+            citations_source = "none"
         result_payload = {
             "decision": decision.decision.value,
             "findings": findings,
             "citations": citations_payload,
+            "citations_source": citations_source,
             "rule_hits": [hit.model_dump() for hit in rule_hits],
             "mode": synthesis_mode,
             "fast_path": decision.fast_path,

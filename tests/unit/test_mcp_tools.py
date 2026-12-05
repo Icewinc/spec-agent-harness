@@ -13,8 +13,10 @@ from pydantic import ValidationError
 # The server needs the optional MCP SDK; without the extra, skip cleanly.
 pytest.importorskip("mcp")
 
-from adapters.mcp.server import build_server
+from adapters.mcp import tools as tools_module
+from adapters.mcp.server import _install_argument_guard, build_server
 from adapters.mcp.tools import (
+    TOOL_ARGUMENT_FIELDS,
     HarnessCheckParams,
     SearchControlledDocsParams,
     VerifyDvtBomParams,
@@ -438,7 +440,7 @@ def test_harness_check_rejects_symlinked_run_state_root(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    repo, _base, _spec = _make_repo(tmp_path)
+    repo, _base, _spec = _make_repo(tmp_path, gate_commands=("touch gate_ran",))
     _configure_workspace(monkeypatch, tmp_path)
     outside = tmp_path / "outside-harness"
     outside.mkdir()
@@ -450,6 +452,7 @@ def test_harness_check_rejects_symlinked_run_state_root(
     assert result["error"]["type"] == "invalid_path"
     assert "run state directory escapes repository root" in result["error"]["message"]
     assert not list(outside.iterdir())
+    assert not (repo / "gate_ran").exists(), "unsafe run-state path must not run gates"
 
 
 def test_harness_pack_review_rejects_symlinked_run_dir(
@@ -533,7 +536,8 @@ def test_server_registers_six_controlled_tools() -> None:
 
     tools = asyncio.run(server.list_tools())
 
-    assert {tool.name for tool in tools} == {
+    tool_names = {tool.name for tool in tools}
+    assert tool_names == {
         "search_controlled_docs",
         "lookup_errata_by_code",
         "verify_dvt_and_bom",
@@ -541,6 +545,7 @@ def test_server_registers_six_controlled_tools() -> None:
         "harness_scout",
         "harness_pack_review",
     }
+    assert tool_names == set(TOOL_ARGUMENT_FIELDS)
     schemas = {tool.name: tool.input_schema for tool in tools}
     for name in (
         "search_controlled_docs",
@@ -614,3 +619,36 @@ def test_mcp_boundary_allows_known_arguments() -> None:
     payload = json.loads(result.content[0].text)
     assert payload["ok"] is True
     assert payload["result"]["count"] >= 1
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/root/secret",
+        "/etc/passwd",
+        "/srv/data",
+        "/mnt/cache",
+        r"C:\Users\someone\secret.txt",
+        r"D:\work\data",
+    ],
+)
+def test_local_absolute_path_pattern_covers_extended_roots(path: str) -> None:
+    assert tools_module._LOCAL_ABSOLUTE_PATH_RE.search(path) is not None
+
+    message = tools_module._safe_message(RuntimeError(f"failed at {path}"))
+    assert path not in message
+
+
+def test_argument_guard_sdk_failure_is_non_fatal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _BrokenManager:
+        def get_tool(self, name: str) -> object:
+            raise RuntimeError(f"SDK internals changed for {name}")
+
+    server = build_server()
+    monkeypatch.setattr(server, "_tool_manager", _BrokenManager())
+
+    _install_argument_guard(server)
+
+    assert callable(server.call_tool)

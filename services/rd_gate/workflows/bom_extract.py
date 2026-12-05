@@ -270,8 +270,14 @@ def _build_extraction_messages(note: str) -> list[dict[str, str]]:
         "old_voltage_rating_v (number or null), new_voltage_rating_v (number or "
         "null), old_tolerance_pct (number or null), new_tolerance_pct (number or "
         "null). Use ONLY values explicitly present in the text. Never invent "
-        "part numbers or refdes; if required fields are missing in the note, "
-        "return {}."
+        "part numbers or refdes. An unrelated inventory, approved-alternate, or "
+        "context part number is not the substitution pair: identify the refdes "
+        "and the one explicit old/new substitution pair, and ignore extra tokens "
+        "when the direction is clear. If the refdes and that pair are present but "
+        "optional ratings or criticality are absent, return the minimal parsable "
+        "object (refdes, old_part_number, new_part_number, criticality plus "
+        "empty/null optional fields) instead of {}. Return {} only when the "
+        "refdes or the substitution pair cannot be identified unambiguously."
     )
     return [
         {"role": "system", "content": system_prompt},

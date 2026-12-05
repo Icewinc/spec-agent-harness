@@ -201,6 +201,48 @@ def test_pn_fields_change_with_same_value_is_package_incompatible() -> None:
     assert finding.new_value == "Package_TO_SOT_SMD:SOT-323"
 
 
+def test_empty_pn_property_falls_back_to_value() -> None:
+    old = _netlist(
+        """
+        (comp (ref "Q1") (value "VALUE-OLD") (footprint "SOT-23")
+          (property (name "PN") (value "   ")))
+        """,
+        '(net (name "/Power/VIN") (node (ref "Q1") (pin "1")))',
+    )
+    new = _netlist(
+        """
+        (comp (ref "Q1") (value "VALUE-NEW") (footprint "SOT-323")
+          (property (name "PN") (value "")))
+        """,
+        '(net (name "/Power/VIN") (node (ref "Q1") (pin "1")))',
+    )
+
+    old_document = parse_kicad_netlist(old)
+    new_document = parse_kicad_netlist(new)
+    assert _pin(old_document, "Q1", "1").part_number == "VALUE-OLD"
+    assert _pin(new_document, "Q1", "1").part_number == "VALUE-NEW"
+
+    result = diff_netlists(old_document, new_document)
+
+    finding = result.findings[0]
+    assert finding.rule_id == "netlist.package_incompatible"
+    assert finding.severity == "hard"
+
+
+def test_pn_property_is_stripped() -> None:
+    text = _netlist(
+        """
+        (comp (ref "U1") (value "VALUE") (footprint "SOIC-8")
+          (property (name "PN") (value "  MFR-X  ")))
+        """,
+        '(net (name "/Power/VIN") (node (ref "U1") (pin "1")))',
+    )
+
+    document = parse_kicad_netlist(text)
+
+    assert _pin(document, "U1", "1").part_number == "MFR-X"
+
+
 def test_parse_quoted_strings_and_escapes() -> None:
     text = r"""
     (export (version "E")

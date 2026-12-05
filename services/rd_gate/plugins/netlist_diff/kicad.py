@@ -183,24 +183,36 @@ def _property_value(prop: list[SExpr]) -> tuple[str | None, str | None]:
     return _child_text(prop, "name"), _child_text(prop, "value")
 
 
+def _clean_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
 def _fields_part_number(comp: list[SExpr]) -> str | None:
     for fields in _children(comp, "fields"):
         for field in _children(fields, "field"):
-            name = _child_text(field, "name")
+            name = _clean_text(_child_text(field, "name"))
             if name is None or _normalise_key(name) not in _PART_NUMBER_PROPERTIES:
                 continue
-            value = _child_text(field, "value") or _first_bare_string(field)
-            if value:
+            value = _clean_text(
+                _child_text(field, "value") or _first_bare_string(field)
+            )
+            if value is not None:
                 return value
     return None
 
 
 def _part_number(comp: list[SExpr]) -> str:
     for child in _children(comp, "pn"):
-        if len(child) >= 2 and isinstance(child[1], str) and child[1]:
-            return child[1]
+        if len(child) >= 2 and isinstance(child[1], str):
+            value = _clean_text(child[1])
+            if value is not None:
+                return value
     for prop in _children(comp, "property"):
-        name, value = _property_value(prop)
+        name, raw_value = _property_value(prop)
+        value = _clean_text(raw_value)
         if (
             name is not None
             and value is not None
@@ -210,7 +222,7 @@ def _part_number(comp: list[SExpr]) -> str:
     fields_value = _fields_part_number(comp)
     if fields_value is not None:
         return fields_value
-    return _child_text(comp, "value") or ""
+    return _clean_text(_child_text(comp, "value")) or ""
 
 
 def _find_root(expressions: list[SExpr]) -> list[SExpr]:

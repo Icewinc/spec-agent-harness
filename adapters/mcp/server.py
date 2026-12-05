@@ -54,39 +54,46 @@ def _install_argument_guard(server: MCPServer[Any]) -> None:
     The SDK's signature-derived model ignores unknown kwargs, so a request
     carrying ``sql`` or ``command`` would otherwise be filtered away and run
     successfully. Validate the raw request arguments before dispatch instead.
+
+    The guard relies on a few private SDK details (``_tool_manager`` and the
+    instance ``call_tool`` method). Any failure here is non-fatal: the server
+    still starts, and the normal signature validation remains in place.
     """
-    from mcp.types import CallToolResult, TextContent
+    try:
+        from mcp.types import CallToolResult, TextContent
 
-    original_call = server.call_tool
+        original_call = server.call_tool
 
-    async def guarded_call(
-        name: str,
-        arguments: dict[str, Any],
-        context: Any = None,
-    ) -> Any:
-        allowed = TOOL_ARGUMENT_FIELDS.get(name)
-        if allowed is not None:
-            unknown = sorted(set(arguments) - allowed)
-            if unknown:
-                return CallToolResult(
-                    content=[
-                        TextContent(
-                            type="text",
-                            text=json.dumps(argument_error(name, unknown)),
-                        )
-                    ],
-                    isError=True,
-                )
-        return await original_call(name, arguments, context)
+        async def guarded_call(
+            name: str,
+            arguments: dict[str, Any],
+            context: Any = None,
+        ) -> Any:
+            allowed = TOOL_ARGUMENT_FIELDS.get(name)
+            if allowed is not None:
+                unknown = sorted(set(arguments) - allowed)
+                if unknown:
+                    return CallToolResult(
+                        content=[
+                            TextContent(
+                                type="text",
+                                text=json.dumps(argument_error(name, unknown)),
+                            )
+                        ],
+                        isError=True,
+                    )
+            return await original_call(name, arguments, context)
 
-    server.call_tool = guarded_call  # type: ignore[method-assign]
+        server.call_tool = guarded_call  # type: ignore[method-assign]
 
-    manager = getattr(server, "_tool_manager", None)
-    if manager is not None:
-        for tool_name in TOOL_ARGUMENT_FIELDS:
-            tool = manager.get_tool(tool_name)
-            if tool is not None:
-                tool.parameters["additionalProperties"] = False
+        manager = getattr(server, "_tool_manager", None)
+        if manager is not None:
+            for tool_name in TOOL_ARGUMENT_FIELDS:
+                tool = manager.get_tool(tool_name)
+                if tool is not None:
+                    tool.parameters["additionalProperties"] = False
+    except Exception:  # noqa: BLE001 - SDK internals must not block startup
+        return
 
 
 def build_server() -> MCPServer[Any]:

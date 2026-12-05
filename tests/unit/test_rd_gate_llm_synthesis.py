@@ -549,6 +549,7 @@ def test_executor_persists_tool_events_and_passes_with_valid_citation() -> None:
     assert repo.completed["gate_decision"] == "PASS"
     assert repo.completed["result_payload"]["mode"] == "live_llm"
     assert repo.completed["result_payload"]["citations"][0]["page_num"] == 15
+    assert repo.completed["result_payload"]["citations_source"] == "synthesis"
     tool_events = [
         ev
         for ev in repo.events
@@ -569,6 +570,53 @@ def test_executor_persists_tool_events_and_passes_with_valid_citation() -> None:
             },
         }
     ]
+
+
+def test_executor_labels_retrieval_citations_when_synthesis_omits_them() -> None:
+    _, pairs = _make_tools()
+    conn = _SeededFakeConn(pairs)
+    repo = _RecordingRepo()
+
+    def fake_transport(req: HttpRequest) -> str:
+        return _final_envelope(
+            {
+                "findings": ["No contradictory evidence found in the excerpt."],
+                "citations": [],
+                "mode": "live_llm",
+            }
+        )
+
+    router = ModelRouter(_settings(), transport=fake_transport)
+    executor = JobExecutor(repo, embedder=HashEmbedder(), router=router)  # type: ignore[arg-type]
+
+    asyncio.run(
+        executor.run_job(
+            conn,  # type: ignore[arg-type]
+            job_id="job-synth-empty-citations",
+            job_type="esp32_panic",
+            target_component="ESP32",
+            rev_version="v3.1",
+            input_payload={
+                "raw_log": (
+                    "Guru Meditation Error: Core 0 panic'ed (CPU-3.21). "
+                    "Exception was unhandled.\n"
+                    "Core 0 register dump:\n"
+                    "PC      : 0x400e14ed  EXCCAUSE: 0x0000001d\n"
+                    "EXCVADDR: 0x00000000\n\n"
+                    "Backtrace: 0x400e14ed:0x3ffb5030\n"
+                ),
+                "chip_rev": "v3.0",
+                "idf_version": "v4.4.6",
+                "release_action": False,
+            },
+        )
+    )
+
+    assert repo.completed is not None
+    payload = repo.completed["result_payload"]
+    assert payload["citations_source"] == "retrieval_fallback"
+    assert payload["citations"]
+    assert all(citation["page_num"] > 0 for citation in payload["citations"])
 
 
 def test_executor_persists_tool_events_when_step_limit_exceeded() -> None:

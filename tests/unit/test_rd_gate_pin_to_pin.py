@@ -199,6 +199,25 @@ def test_safety_lost_for_flagged_part_and_safety_criticality() -> None:
     )
 
 
+def test_safety_lost_message_matches_the_trigger_reason() -> None:
+    flagged = evaluate_pin_to_pin(
+        _spec("OLD", safety=True),
+        _spec("NEW", safety=False),
+        criticality="standard",
+    )[0]
+    assert "lost the safety qualification declared by OLD" in flagged.message
+
+    criticality_only = evaluate_pin_to_pin(
+        _spec("OLD", safety=False),
+        _spec("NEW", safety=False),
+        criticality="safety",
+    )[0]
+    assert "not safety-qualified for a safety-critical substitution" in (
+        criticality_only.message
+    )
+    assert "lost the safety qualification declared" not in (criticality_only.message)
+
+
 def test_unknown_part_is_warn_for_standard_and_hard_for_safety() -> None:
     known = _spec("KNOWN")
 
@@ -361,11 +380,29 @@ def test_library_rejects_unnormalised_keys() -> None:
         )
 
 
+def test_library_rejects_key_part_number_mismatch() -> None:
+    spec = _spec("OTHER-PART").model_dump()
+
+    with pytest.raises(ValueError, match="does not match ComponentSpec.part_number"):
+        parse_pin_to_pin_library(
+            json.dumps({"source": "x", "rev": "1", "parts": {"ACME-REG-5V": spec}})
+        )
+
+
 def test_component_spec_rejects_invalid_ranges() -> None:
     with pytest.raises(ValueError, match="temp_min_c must be below temp_max_c"):
         _spec("BAD", temp_min_c=125.0, temp_max_c=125.0)
     with pytest.raises(ValueError):
         _spec("BAD", pin_count=0)
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["voltage_max_v", "current_max_a", "temp_min_c", "temp_max_c"],
+)
+def test_component_spec_rejects_non_finite_numbers(field: str) -> None:
+    with pytest.raises(ValueError, match="must be finite"):
+        _spec("BAD", **{field: float("inf")})
 
 
 def test_collect_bom_changes_merges_structured_and_note_changes() -> None:
@@ -386,3 +423,22 @@ def test_collect_bom_changes_merges_structured_and_note_changes() -> None:
     assert len(changes) == 2
     assert changes[0].old_part_number == "ACME-MOS-60V"
     assert changes[1].old_part_number == "IPB017N06N3G"
+
+
+def test_collect_bom_changes_deduplicates_structured_and_note_sources() -> None:
+    payload = {
+        "bom_diff": [
+            {
+                "refdes": "Q1",
+                "criticality": "standard",
+                "old_part_number": "IPB017N06N3G",
+                "new_part_number": "IPB017N03N3G",
+            }
+        ],
+        "bom_notes": ["Q1 原 IPB017N06N3G 换成 IPB017N03N3G，60V→30V"],
+    }
+
+    changes = collect_bom_changes(payload)
+
+    assert len(changes) == 1
+    assert changes[0].old_part_number == "IPB017N06N3G"
