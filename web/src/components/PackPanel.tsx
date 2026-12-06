@@ -31,7 +31,7 @@ function PackCard({
       <div className="flex flex-wrap items-center gap-2">
         <h3 className={`text-sm font-semibold ${heading}`}>{title}</h3>
         <Badge tone={tone === "danger" ? "danger" : "info"}>
-          {tone === "danger" ? "FUSE_BLOWN" : "PASS"}
+          {tone === "danger" ? "熔断" : "通过"}
         </Badge>
         <span className="text-[11px] text-slate-400">
           {content.length.toLocaleString("zh-CN")} 字符
@@ -50,14 +50,14 @@ function PackCard({
           onRun={() => copyText(content)}
         />
         <ActionButton
-          label="下载 Markdown"
+          label="下载文档"
           doneLabel="已开始下载"
           onRun={() => downloadText(filename, content)}
         />
       </div>
       <details className="mt-3">
         <summary className="cursor-pointer text-[11px] text-slate-400 hover:text-slate-200">
-          展开完整 Markdown 原文
+          展开完整原文
         </summary>
         <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap rounded-lg border border-white/10 bg-black/40 p-3 font-mono text-[11px] leading-relaxed text-slate-300">
           {content}
@@ -74,9 +74,7 @@ export function PackPanel({ run }: { run: Run }) {
   if (!review && !escalation) {
     return (
       <p className="rounded-xl border border-dashed border-white/10 px-4 py-6 text-center text-xs text-slate-400">
-        该 Run 尚未生成交接包。通过态可运行{" "}
-        <code className="font-mono text-slate-300">harness pack-review</code>
-        ，熔断态会自动产出 Escalation Packet。
+        这条记录还没有生成交接材料。任务通过时会生成终审材料，中途熔断时会自动生成故障现场材料。
       </p>
     );
   }
@@ -85,22 +83,22 @@ export function PackPanel({ run }: { run: Run }) {
     <div className="space-y-3">
       {review ? (
         <PackCard
-          title="Sandwich Review Pack"
-          description="Frozen Spec + 全绿门禁报告 + 完整 diff，可直接交给强模型做最终架构与隐性风险审查。"
+          title="终审交付材料"
+          description="冻结的任务合同、全部通过的检查报告、完整改动对比，可以直接交给更强的模型做最后审查。"
           content={review}
           filename={`${run.task_id}-review-pack.md`}
           tone="primary"
-          copyLabel="一键复制给强模型审查"
+          copyLabel="一键复制给专家审查"
         />
       ) : null}
       {escalation ? (
         <PackCard
-          title="Escalation Packet"
-          description="Spec + git diff + 截断 stderr + 归一化错误签名 + 门禁报告，可直接交给强模型接手诊断。"
+          title="故障现场交接材料"
+          description="任务合同、改动对比、精简后的报错和错误指纹、检查报告，可以直接交给更强的模型接手排查。"
           content={escalation}
           filename={`${run.task_id}-escalation.md`}
           tone="danger"
-          copyLabel="一键复制给强模型接手诊断"
+          copyLabel="一键复制给专家接手排查"
         />
       ) : null}
     </div>

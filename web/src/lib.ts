@@ -2,17 +2,67 @@ import type { Attempt, GateResult, Run, RunBundle } from "./types";
 
 export const DOMAIN_FILTERS = [
   { value: "all", label: "全部" },
-  { value: "stm32-smps-dvt", label: "STM32 开关电源 DVT", primary: true },
+  { value: "stm32-smps-dvt", label: "STM32 开关电源设计验证", primary: true },
   { value: "software-engineering", label: "研发代码切片" },
 ] as const;
 
 const DOMAIN_LABELS: Record<string, string> = {
-  "stm32-smps-dvt": "STM32 开关电源 DVT",
+  "stm32-smps-dvt": "STM32 开关电源设计验证",
   "software-engineering": "研发代码切片",
 };
 
 export function domainLabel(tag: string): string {
   return DOMAIN_LABELS[tag] ?? tag;
+}
+
+const STATE_LABELS: Record<string, string> = {
+  IDLE: "待命",
+  PHASE_1_SCOUT: "摸底",
+  PHASE_2_SPEC: "签合同",
+  SPEC_FROZEN: "合同冻结",
+  PHASE_3_EXECUTE: "施工",
+  PHASE_4_REVIEW: "终审",
+  DONE: "完工",
+  REJECTED: "已拒绝",
+  FUSE_BLOWN: "熔断",
+  PASS: "通过",
+  FAIL: "未通过",
+  NEEDS_REVIEW: "需人工复核",
+  FALLBACK: "强制拦截",
+  PENDING: "等待中",
+  COMPLETED: "已完成",
+  FAILED: "失败",
+  APPROVED: "已通过",
+  PATCHED: "已修改",
+  UNKNOWN: "未知",
+};
+
+export function stateLabel(state: string): string {
+  return STATE_LABELS[state] ?? state;
+}
+
+const ACTION_LABELS: Record<string, string> = {
+  no_new_dependencies: "不许新增依赖",
+  no_public_signature_change: "不许改公开接口",
+  no_any_type_bypass: "不许绕过类型检查",
+  no_hard_limit_relaxation: "不许放宽安全红线",
+  no_protected_engine_change: "不许修改受保护的核心代码",
+};
+
+export function actionLabel(action: string): string {
+  return ACTION_LABELS[action] ?? action;
+}
+
+const FUSE_REASON_LABELS: Record<string, string> = {
+  "hard red line violation": "触碰硬红线：改了不该改的文件，或违反了明令禁止的动作",
+  "repeated identical error signature": "同一个错误连续出现了两次",
+  "mechanical retry limit exceeded": "小修小补的重试次数已经用完",
+  "review found hidden breakage or architecture violation":
+    "终审发现隐藏的破坏或架构问题",
+};
+
+export function fuseReasonLabel(reason: string): string {
+  return FUSE_REASON_LABELS[reason] ?? reason;
 }
 
 function asString(value: unknown, fallback = ""): string {
@@ -81,12 +131,12 @@ function parseAttempt(raw: unknown, index: number): Attempt {
 
 function parseRun(raw: unknown, index: number): Run {
   if (typeof raw !== "object" || raw === null) {
-    throw new Error(`runs[${index}] 不是对象`);
+    throw new Error(`第 ${index + 1} 条记录格式不对`);
   }
   const data = raw as Record<string, unknown>;
   const taskId = asString(data.task_id);
   if (!taskId) {
-    throw new Error(`runs[${index}] 缺少 task_id`);
+    throw new Error(`第 ${index + 1} 条记录缺少任务编号`);
   }
   const attempts = Array.isArray(data.attempts)
     ? data.attempts.map(parseAttempt)
@@ -114,17 +164,17 @@ export function parseRunBundle(raw: string): RunBundle {
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new Error("文件不是合法的 JSON");
+    throw new Error("文件内容不是有效的数据格式");
   }
   if (typeof parsed !== "object" || parsed === null) {
-    throw new Error("Bundle 必须是 JSON 对象");
+    throw new Error("数据文件的内容必须是一个对象");
   }
   const data = parsed as Record<string, unknown>;
   if (data.schema_version !== "1.0") {
-    throw new Error(`不支持的 schema_version：${String(data.schema_version)}`);
+    throw new Error(`不支持的数据格式版本：${String(data.schema_version)}`);
   }
   if (!Array.isArray(data.runs)) {
-    throw new Error("Bundle 缺少 runs 数组");
+    throw new Error("数据文件里缺少运行记录列表");
   }
   return {
     schema_version: "1.0",
@@ -158,12 +208,12 @@ export interface StateNode {
 }
 
 const SEQUENCE: { key: string; label: string }[] = [
-  { key: "PHASE_1_SCOUT", label: "SCOUT" },
-  { key: "PHASE_2_SPEC", label: "SPEC" },
-  { key: "SPEC_FROZEN", label: "FROZEN" },
-  { key: "PHASE_3_EXECUTE", label: "EXECUTE" },
-  { key: "PHASE_4_REVIEW", label: "REVIEW" },
-  { key: "DONE", label: "DONE" },
+  { key: "PHASE_1_SCOUT", label: "摸底" },
+  { key: "PHASE_2_SPEC", label: "签合同" },
+  { key: "SPEC_FROZEN", label: "合同冻结" },
+  { key: "PHASE_3_EXECUTE", label: "施工" },
+  { key: "PHASE_4_REVIEW", label: "终审" },
+  { key: "DONE", label: "完工" },
 ];
 
 export function stateTimeline(finalState: string): StateNode[] {
@@ -174,7 +224,7 @@ export function stateTimeline(finalState: string): StateNode[] {
     }));
     nodes.push({
       key: finalState,
-      label: finalState === "FUSE_BLOWN" ? "FUSE_BLOWN" : "REJECTED",
+      label: finalState === "FUSE_BLOWN" ? "熔断" : "已拒绝",
       status: "failed",
     });
     return nodes;

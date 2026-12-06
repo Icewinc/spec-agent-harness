@@ -175,7 +175,7 @@ def _build_fuse_run(work: Path, aggregate_runs: Path, env: Mapping[str, str]) ->
         "SMPS-DVT-FUSE.md",
         _render_spec(
             task_id=_TASK_FUSE,
-            title="STM32 电源 DVT 越界熔断：触碰受保护引擎并试图放宽硬红线",
+            title="STM32 电源设计验证 · 越界熔断：触碰受保护引擎并试图放宽硬红线",
             tier=2,
             base_commit=base,
             allowed_files=["rules/stm32_smps_dvt_limits.yaml"],
@@ -193,7 +193,7 @@ def _build_fuse_run(work: Path, aggregate_runs: Path, env: Mapping[str, str]) ->
         repo,
         _TASK_FUSE,
         aggregate_runs,
-        scenario_title="STM32 电源 DVT 越界熔断：触碰受保护引擎并试图放宽硬红线",
+        scenario_title="STM32 电源设计验证 · 越界熔断：触碰受保护引擎并试图放宽硬红线",
         domain_tag="stm32-smps-dvt",
     )
 
@@ -208,7 +208,7 @@ def _build_heal_run(work: Path, aggregate_runs: Path, env: Mapping[str, str]) ->
         "SMPS-DVT-HEAL.md",
         _render_spec(
             task_id=_TASK_HEAL,
-            title="STM32 电源 DVT 机械错自愈：收紧纹波预警后 0 漏检通关",
+            title="STM32 电源设计验证 · 机械错自愈：收紧纹波预警后 0 漏检通关",
             tier=2,
             base_commit=base,
             allowed_files=["rules/stm32_smps_dvt_limits.yaml"],
@@ -242,7 +242,7 @@ def _build_heal_run(work: Path, aggregate_runs: Path, env: Mapping[str, str]) ->
         repo,
         _TASK_HEAL,
         aggregate_runs,
-        scenario_title="STM32 电源 DVT 机械错自愈：收紧纹波预警后 0 漏检通关",
+        scenario_title="STM32 电源设计验证 · 机械错自愈：收紧纹波预警后 0 漏检通关",
         domain_tag="stm32-smps-dvt",
     )
 

@@ -1,4 +1,5 @@
 import {
+  actionLabel,
   allChangedFiles,
   extractDiff,
   outOfScopeFiles,
@@ -34,7 +35,7 @@ function FileList({
           >
             <span className="break-all">{file}</span>
             {violated ? (
-              <Badge tone="danger">HARD_RED_LINE</Badge>
+              <Badge tone="danger">越界红线</Badge>
             ) : null}
           </li>
         );
@@ -52,14 +53,14 @@ export function ScopePanel({ run }: { run: Run }) {
     <div className="space-y-4">
       <div className="grid gap-4 md:grid-cols-2">
         <div>
-          <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            允许修改 · allowed_files
+          <p className="mb-2 text-[11px] font-semibold tracking-wider text-slate-400">
+            允许修改的文件
           </p>
           <FileList files={run.allowed_files} emptyLabel="（未记录白名单）" />
         </div>
         <div>
-          <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            实际改动 · changed_files
+          <p className="mb-2 text-[11px] font-semibold tracking-wider text-slate-400">
+            实际改动的文件
           </p>
           <FileList
             files={changed}
@@ -71,12 +72,12 @@ export function ScopePanel({ run }: { run: Run }) {
 
       {run.forbidden_actions.length > 0 ? (
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11px] uppercase tracking-wider text-slate-400">
-            硬红线声明
+          <span className="text-[11px] tracking-wider text-slate-400">
+            明令禁止的动作
           </span>
           {run.forbidden_actions.map((action) => (
             <Badge key={action} tone="warn">
-              {action}
+              {actionLabel(action)}
             </Badge>
           ))}
         </div>
@@ -85,7 +86,7 @@ export function ScopePanel({ run }: { run: Run }) {
       {run.spec_raw ? (
         <details className="rounded-xl border border-white/10 bg-black/20">
           <summary className="cursor-pointer px-4 py-2.5 text-xs text-slate-300 hover:text-white">
-            展开冻结的 TASK-SPEC
+            查看冻结的任务合同
           </summary>
           <pre className="max-h-80 overflow-auto border-t border-white/10 p-4 font-mono text-[11px] leading-relaxed text-slate-300">
             {run.spec_raw}
@@ -96,7 +97,7 @@ export function ScopePanel({ run }: { run: Run }) {
       {diff ? (
         <details className="rounded-xl border border-white/10 bg-black/20">
           <summary className="cursor-pointer px-4 py-2.5 text-xs text-slate-300 hover:text-white">
-            展开完整 git diff
+            查看完整改动对比
           </summary>
           <pre className="max-h-96 overflow-auto border-t border-white/10 p-4 font-mono text-[11px] leading-relaxed text-slate-300">
             {diff}

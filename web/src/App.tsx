@@ -92,7 +92,7 @@ export default function App() {
       setSelectedTaskId(defaultTaskId(parsed.runs));
       setNotice({
         kind: "ok",
-        text: `已导入本地 Bundle：${parsed.runs.length} 个 Run。数据仅在浏览器本地处理，未上传。`,
+        text: `已导入本地运行记录：${parsed.runs.length} 条。数据只在你的浏览器里处理，没有上传。`,
       });
     } catch (error) {
       setNotice({
@@ -121,17 +121,17 @@ export default function App() {
             </div>
             <div>
               <p className="text-sm font-semibold tracking-tight">
-                Spec Agent Harness
+                研发安全护栏
               </p>
               <p className="text-[11px] text-slate-400">
-                确定性门禁 · 运行审计控制台
+                把人工智能干活的每一步摊开给你看
               </p>
             </div>
           </div>
 
           <div className="ml-auto flex flex-wrap items-center gap-2">
             <span className="hidden text-[11px] text-slate-500 sm:inline">
-              {source === "demo" ? "内置真实录制示例" : "本地 Bundle"}
+              {source === "demo" ? "内置真实示例" : "本地导入"}
             </span>
             <input
               ref={fileInputRef}
@@ -147,7 +147,7 @@ export default function App() {
               onClick={() => fileInputRef.current?.click()}
               className="rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-200 transition-colors hover:bg-sky-500/25"
             >
-              导入本地 runs_bundle.json
+              导入本地运行记录
             </button>
             <button
               type="button"
@@ -187,7 +187,7 @@ export default function App() {
           <div className="space-y-3 py-24 text-center">
             <p className="text-sm text-slate-300">内置示例不可用</p>
             <p className="text-xs text-slate-500">
-              请确认 <code className="font-mono">demo_bundle.json</code> 与页面一同部署。
+              请确认内置示例数据已与页面一同部署。
             </p>
             <button
               type="button"
@@ -201,6 +201,9 @@ export default function App() {
           </div>
         ) : (
           <>
+            <p className="rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3 text-xs leading-relaxed text-slate-300">
+              这些是系统真实跑过的任务记录。点开其中一条，就能看到：任务允许改哪些文件、实际改了哪些、每次检查过没过。出现红色标记，说明有越界改动或中途熔断。
+            </p>
             <section className="space-y-3">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="mr-1 text-[11px] uppercase tracking-wider text-slate-500">
@@ -227,13 +230,13 @@ export default function App() {
                   );
                 })}
                 <span className="ml-auto text-[11px] text-slate-500">
-                  {bundle.runs.length} 个录制 Run · schema v{bundle.schema_version}
+                  {bundle.runs.length} 条运行记录 · 数据格式 {bundle.schema_version}
                 </span>
               </div>
 
               {visibleRuns.length === 0 ? (
                 <p className="rounded-xl border border-dashed border-white/10 px-4 py-10 text-center text-xs text-slate-400">
-                  当前场景没有可展示的 Run。
+                  当前场景没有可展示的运行记录。
                 </p>
               ) : (
                 <RunSelector
@@ -260,9 +263,7 @@ export default function App() {
       </main>
 
       <footer className="relative border-t border-white/5 px-4 py-6 text-center text-[11px] leading-relaxed text-slate-500 lg:px-8">
-        纯静态控制台 · 零后端 · 零数据库。所有内置案例均由仓库内{" "}
-        <code className="font-mono text-slate-400">harness export-ui</code>{" "}
-        真实导出；本地导入的文件不会离开你的浏览器。
+        这是一个纯网页看板，不需要后台服务，也不会把你的数据传到任何地方。内置案例都是系统真实跑出来后自动导出的；你导入的文件只在浏览器里打开。
       </footer>
     </div>
   );

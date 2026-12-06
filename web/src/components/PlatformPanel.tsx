@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { stateLabel } from "../lib";
 import { Badge } from "./Badges";
 import { Panel } from "./Panel";
 import type { PlatformEvent, PlatformJob } from "../types";
@@ -202,15 +203,13 @@ export function PlatformPanel({ apiBase }: { apiBase: string }) {
   return (
     <Panel
       index="04"
-      title="实时服务模式（本地 Platform API）"
-      hint="把串口日志提交给本地 FastAPI 服务，经 SSE 实时接收状态机事件与门控结论。"
+      title="实时服务模式（连接本地服务）"
+      hint="把设备死机日志提交给本地服务，就能实时看到它一步步处理到哪个阶段、最后给出什么结论。"
     >
       <div className="space-y-4">
         <p className="text-xs leading-relaxed text-slate-400">
           当前连接 <code className="font-mono text-slate-300">{apiBase}</code>。
-          该模式仅在显式配置{" "}
-          <code className="font-mono">VITE_RD_GATE_API_BASE</code> 时启用；GitHub
-          Pages 上的静态演示不依赖它。
+          只有明确配置了本地服务地址才会启用；公开网页上的静态演示不需要它。
         </p>
 
         <textarea
@@ -226,7 +225,7 @@ export function PlatformPanel({ apiBase }: { apiBase: string }) {
             type="password"
             value={apiKey}
             onChange={(event) => setApiKey(event.target.value)}
-            placeholder="X-API-Key（服务未启用鉴权可留空）"
+            placeholder="访问口令（服务没设鉴权可留空）"
             className="min-w-0 flex-1 rounded-lg border border-white/10 bg-black/30 px-3 py-1.5 text-xs text-slate-200"
           />
           <button
@@ -251,9 +250,9 @@ export function PlatformPanel({ apiBase }: { apiBase: string }) {
           <div className="space-y-3 rounded-xl border border-white/10 bg-black/20 p-4">
             <div className="flex flex-wrap items-center gap-2">
               <Badge tone={decisionTone(job.gate_decision)}>
-                {job.gate_decision}
+                {stateLabel(job.gate_decision)}
               </Badge>
-              <Badge tone="neutral">{job.current_state}</Badge>
+              <Badge tone="neutral">{stateLabel(job.current_state)}</Badge>
               <Badge tone="neutral">
                 {job.target_component} {job.rev_version}
               </Badge>
@@ -261,7 +260,7 @@ export function PlatformPanel({ apiBase }: { apiBase: string }) {
                 <Badge tone="info">快通道直出</Badge>
               ) : null}
               {job.final_human_decision ? (
-                <Badge tone="ok">人工 {job.final_human_decision}</Badge>
+                <Badge tone="ok">人工{stateLabel(job.final_human_decision)}</Badge>
               ) : null}
             </div>
 
@@ -284,7 +283,7 @@ export function PlatformPanel({ apiBase }: { apiBase: string }) {
             {citations.length ? (
               <div className="space-y-1.5">
                 <p className="text-[11px] uppercase tracking-wider text-slate-500">
-                  受控文档引用 · physical page
+                  原厂资料出处 · 第几页
                 </p>
                 <ul className="space-y-1.5">
                   {citations.map((citation) => (
@@ -308,7 +307,7 @@ export function PlatformPanel({ apiBase }: { apiBase: string }) {
 
             <details className="rounded-lg border border-white/10 bg-black/20">
               <summary className="cursor-pointer px-3 py-2 text-xs text-slate-300 hover:text-white">
-                SSE 事件流（{events.length} 条）
+                实时事件流（{events.length} 条）
               </summary>
               <pre className="max-h-64 overflow-auto border-t border-white/10 p-3 font-mono text-[11px] leading-relaxed text-slate-300">
                 {events
@@ -333,7 +332,7 @@ export function PlatformPanel({ apiBase }: { apiBase: string }) {
                   }}
                   className="rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 transition-colors hover:bg-emerald-500/25 disabled:opacity-50"
                 >
-                  通过 APPROVED
+                  通过
                 </button>
                 <button
                   type="button"
@@ -343,7 +342,7 @@ export function PlatformPanel({ apiBase }: { apiBase: string }) {
                   }}
                   className="rounded-lg border border-rose-400/40 bg-rose-500/15 px-3 py-1.5 text-xs font-medium text-rose-200 transition-colors hover:bg-rose-500/25 disabled:opacity-50"
                 >
-                  驳回 REJECTED
+                  驳回
                 </button>
               </div>
             ) : null}

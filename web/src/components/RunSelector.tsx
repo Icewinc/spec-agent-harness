@@ -1,4 +1,4 @@
-import { stateBadgeTone } from "../lib";
+import { stateBadgeTone, stateLabel } from "../lib";
 import type { Run } from "../types";
 import { Badge } from "./Badges";
 
@@ -31,14 +31,14 @@ export function RunSelector({
                 {run.task_id}
               </span>
               <Badge tone={stateBadgeTone(run.final_state)}>
-                {run.final_state}
+                {stateLabel(run.final_state)}
               </Badge>
             </div>
             <p className="mt-1.5 text-sm font-medium leading-snug text-slate-200">
               {run.scenario_title}
             </p>
             <p className="mt-1 text-[11px] text-slate-500">
-              {run.attempts.length} 次 Attempt · Tier {run.tier}
+              {run.attempts.length} 次尝试 · 任务等级 {run.tier}
             </p>
           </button>
         );

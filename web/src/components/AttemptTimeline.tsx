@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { stateBadgeTone } from "../lib";
+import { stateBadgeTone, stateLabel } from "../lib";
 import type { Attempt, GateResult } from "../types";
 import { Badge } from "./Badges";
 
@@ -13,9 +13,9 @@ function attemptTone(status: string): "ok" | "danger" | "warn" {
 
 function GateRow({ gate }: { gate: GateResult }) {
   const detail = gate.timed_out
-    ? "timeout"
+    ? "超时"
     : gate.exit_code === null
-      ? "n/a"
+      ? "无"
       : String(gate.exit_code);
   const output = gate.stderr_excerpt || gate.stdout_excerpt;
 
@@ -26,18 +26,18 @@ function GateRow({ gate }: { gate: GateResult }) {
           {gate.command}
         </code>
         <Badge tone={gate.passed ? "ok" : "danger"}>
-          {gate.passed ? "PASS" : "FAIL"}
+          {gate.passed ? "通过" : "未通过"}
         </Badge>
         <span className="font-mono text-[11px] text-slate-400">
-          {gate.duration_seconds.toFixed(2)}s
+          {gate.duration_seconds.toFixed(2)} 秒
         </span>
-        <span className="font-mono text-[11px] text-slate-500">exit {detail}</span>
+        <span className="font-mono text-[11px] text-slate-500">退出码 {detail}</span>
         {gate.error_signature ? (
           <span
             className="font-mono text-[11px] text-rose-300/80"
-            title="归一化错误签名 sha256[:16]"
+            title="错误指纹：用来识别是不是同一个错误在反复出现"
           >
-            sig:{gate.error_signature}
+            错误指纹：{gate.error_signature}
           </span>
         ) : null}
       </div>
@@ -62,7 +62,7 @@ export function AttemptTimeline({ attempts }: { attempts: Attempt[] }) {
   if (attempts.length === 0) {
     return (
       <p className="rounded-xl border border-dashed border-white/10 px-4 py-6 text-center text-xs text-slate-400">
-        该 Run 没有记录到 Attempt，通常是 Spec 解析或工作区校验在进入执行前就被阻断。
+        这条记录里没有尝试过程，通常是在开工前的资料检查阶段就被拦下了。
       </p>
     );
   }
@@ -82,9 +82,9 @@ export function AttemptTimeline({ attempts }: { attempts: Attempt[] }) {
             }`}
           >
             <span className="font-mono text-[11px] text-slate-400">
-              #{item.number}
+              第 {item.number} 次
             </span>
-            <Badge tone={attemptTone(item.status)}>{item.status}</Badge>
+            <Badge tone={attemptTone(item.status)}>{stateLabel(item.status)}</Badge>
             {item.failure_signature ? (
               <span className="font-mono text-[10px] text-rose-300/80">
                 {item.failure_signature.slice(0, 8)}
@@ -98,24 +98,24 @@ export function AttemptTimeline({ attempts }: { attempts: Attempt[] }) {
         <div className="overflow-hidden rounded-xl border border-white/10 bg-black/20">
           <div className="flex flex-wrap items-center gap-3 border-b border-white/10 bg-white/[0.02] px-4 py-2.5">
             <span className="font-mono text-[11px] text-slate-400">
-              ATTEMPT {attempt.number}
+              第 {attempt.number} 次尝试
             </span>
-            <Badge tone={stateBadgeTone(attempt.status)}>{attempt.status}</Badge>
+            <Badge tone={stateBadgeTone(attempt.status)}>{stateLabel(attempt.status)}</Badge>
             <span className="text-[11px] text-slate-400">
-              {attempt.gates.length} 条门禁
+              {attempt.gates.length} 项检查
             </span>
             <span className="text-[11px] text-slate-400">
               {attempt.changed_files.length} 个改动文件
             </span>
             {attempt.failure_signature ? (
               <span className="font-mono text-[11px] text-rose-300/80">
-                failure signature: {attempt.failure_signature}
+                错误指纹：{attempt.failure_signature}
               </span>
             ) : null}
           </div>
           {attempt.scope_error ? (
             <p className="border-b border-white/5 px-4 py-2 text-xs text-rose-300">
-              Scope error: {attempt.scope_error}
+              范围检查失败：{attempt.scope_error}
             </p>
           ) : null}
           {attempt.gates.length > 0 ? (
@@ -124,7 +124,7 @@ export function AttemptTimeline({ attempts }: { attempts: Attempt[] }) {
             ))
           ) : (
             <p className="px-4 py-4 text-xs text-slate-400">
-              本次 Attempt 未执行门禁命令。
+              这次尝试没有执行检查命令。
             </p>
           )}
         </div>
