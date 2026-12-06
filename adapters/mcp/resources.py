@@ -12,7 +12,10 @@ from typing import Any, TypedDict
 
 from services.rd_gate.seeds import load_seed_payload
 from services.rd_gate.seeds.dvt import load_dvt_limits
-from services.rd_gate.seeds.pin_to_pin import load_pin_to_pin_library
+from services.rd_gate.seeds.pin_to_pin import (
+    load_pin_to_pin_library,
+    load_pin_to_pin_seed,
+)
 
 CONTROLLED_DOCS_URI = "rdgate://controlled-docs"
 NPI_RULES_URI = "rdgate://npi-rules"
@@ -171,18 +174,25 @@ def npi_rules_resource() -> dict[str, Any]:
 
 
 def avl_resource() -> dict[str, Any]:
-    """Approved-part parameter snapshot sorted by part number.
-
-    The Pin-to-Pin seed has no vendor approval workflow yet, so this exposes
-    the approved parameter library rather than a separate AVL structure.
-    """
-    library = load_pin_to_pin_library()
-    parts = sorted(library.parts.values(), key=lambda part: part.part_number)
+    """Approved Vendor List (AVL) and approved-part parameter snapshot."""
+    seed = load_pin_to_pin_seed()
+    parts = sorted(seed.parts.values(), key=lambda part: part.part_number)
+    vendors = sorted(seed.avl.vendors, key=lambda vendor: vendor.vendor_id)
+    alternates = sorted(
+        seed.avl.alternates,
+        key=lambda item: (item.primary_part_number, item.alternate_part_number),
+    )
     return {
         "uri": AVL_URI,
-        "rev": library.rev,
-        "source": library.source,
-        "kind": "approved_part_parameters",
+        "rev": seed.rev,
+        "source": seed.source,
+        "kind": "avl_and_part_parameters",
+        "avl": {
+            "rev": seed.avl.rev,
+            "source": seed.avl.source,
+            "vendors": [vendor.model_dump() for vendor in vendors],
+            "alternates": [item.model_dump() for item in alternates],
+        },
         "parts": [
             {
                 "part_number": part.part_number,

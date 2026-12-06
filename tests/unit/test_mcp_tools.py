@@ -6,15 +6,25 @@ import asyncio
 import inspect
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+from mcp import ClientSession, StdioServerParameters, stdio_client
 from pydantic import ValidationError
 
 # The server needs the optional MCP SDK; without the extra, skip cleanly.
 pytest.importorskip("mcp")
 
 from adapters.mcp import tools as tools_module
+from adapters.mcp.resources import (
+    AVL_URI,
+    CONTROLLED_DOCS_URI,
+    NPI_RULES_URI,
+    avl_resource,
+    controlled_docs_resource,
+    npi_rules_resource,
+)
 from adapters.mcp.server import _install_argument_guard, build_server
 from adapters.mcp.tools import (
     TOOL_ARGUMENT_FIELDS,
@@ -29,9 +39,10 @@ from adapters.mcp.tools import (
     verify_dvt_and_bom,
 )
 from services.rd_gate.evals.cases import _NOMINAL_MEASUREMENTS
-from spec_agent_harness.cli.main import _record_run
 from spec_agent_harness.domain.spec import parse_task_spec
 from spec_agent_harness.gates.runner import GateReport, GateResult
+from spec_agent_harness.review.escalation import load_run_state, run_dir_for
+from spec_agent_harness.review.run_state import record_run
 
 REPO_WORKSPACE_ENV = "RD_GATE_MCP_REPO_ROOT"
 
@@ -399,7 +410,7 @@ def _record_green_run(repo: Path, spec_text: str, base_commit: str) -> None:
         scope_error=None,
         gates=(gate,),
     )
-    _record_run(repo, spec_text, spec, report)
+    record_run(repo, spec_text, spec, report)
 
 
 def test_harness_pack_review_happy_path(
@@ -640,6 +651,27 @@ def test_local_absolute_path_pattern_covers_extended_roots(path: str) -> None:
     assert path not in message
 
 
+def test_harness_check_uses_public_record_run_and_matches_cli_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, base_commit, spec_text = _make_repo(tmp_path)
+    _configure_workspace(monkeypatch, tmp_path)
+
+    assert tools_module.record_run is record_run
+
+    result = harness_check("SPEC.md", str(repo))
+
+    assert result["ok"] is True
+    run_dir = run_dir_for(repo, "MCP-TEST")
+    assert (run_dir / "spec.md").read_text(encoding="utf-8") == spec_text
+    state = load_run_state(run_dir)
+    assert state is not None
+    assert state.base_commit == base_commit
+    assert state.last_attempt_passed is True
+    assert state.machine.state.value == "PHASE_4_REVIEW"
+
+
 def test_argument_guard_sdk_failure_is_non_fatal(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -655,6 +687,133 @@ def test_argument_guard_sdk_failure_is_non_fatal(
 
     assert callable(server.call_tool)
     assert "MCP argument guard unavailable" in capsys.readouterr().err
+
+
+def test_stdio_protocol_roundtrip_and_unknown_argument_rejection() -> None:
+    async def exercise() -> None:
+        params = StdioServerParameters(
+            command=sys.executable,
+            args=["-c", "from adapters.mcp.server import main; main()"],
+        )
+        async with (
+            stdio_client(params) as (read_stream, write_stream),
+            ClientSession(read_stream, write_stream) as session,
+        ):
+            await session.initialize()
+
+            tools_result = await session.list_tools()
+            by_name = {tool.name: tool for tool in tools_result.tools}
+            assert set(by_name) == set(TOOL_ARGUMENT_FIELDS)
+            for tool_name, tool in by_name.items():
+                assert tool.input_schema.get("additionalProperties") is False, tool_name
+
+            resources_result = await session.list_resources()
+            uris = {str(resource.uri) for resource in resources_result.resources}
+            assert uris == {CONTROLLED_DOCS_URI, NPI_RULES_URI, AVL_URI}
+
+            for uri, expected_fn in (
+                (CONTROLLED_DOCS_URI, controlled_docs_resource),
+                (NPI_RULES_URI, npi_rules_resource),
+                (AVL_URI, avl_resource),
+            ):
+                read_result = await session.read_resource(uri)
+                assert len(read_result.contents) == 1
+                text = getattr(read_result.contents[0], "text", None)
+                assert isinstance(text, str)
+                assert json.loads(text) == expected_fn()
+
+            ok_result = await session.call_tool(
+                "lookup_errata_by_code",
+                {"code": "CPU-3.21", "target_component": "ESP32"},
+            )
+            assert not ok_result.is_error
+            ok_text = getattr(ok_result.content[0], "text", "")
+            ok_payload = json.loads(ok_text)
+            assert ok_payload["ok"] is True
+            assert ok_payload["result"]["count"] >= 1
+
+            sql_result = await session.call_tool(
+                "search_controlled_docs",
+                {
+                    "target_component": "LM5146",
+                    "rev_version": "Rev A",
+                    "text": "dead-time",
+                    "sql": "SELECT * FROM controlled_docs",
+                },
+            )
+            assert sql_result.is_error is True
+            sql_payload = json.loads(getattr(sql_result.content[0], "text", ""))
+            assert sql_payload["ok"] is False
+            assert sql_payload["error"]["type"] == "invalid_arguments"
+            assert "sql" in sql_payload["error"]["message"]
+
+            cmd_result = await session.call_tool(
+                "harness_check",
+                {
+                    "spec_path": "SPEC.md",
+                    "repo_root": ".",
+                    "command": "rm -rf /",
+                },
+            )
+            assert cmd_result.is_error is True
+            cmd_payload = json.loads(getattr(cmd_result.content[0], "text", ""))
+            assert cmd_payload["ok"] is False
+            assert cmd_payload["error"]["type"] == "invalid_arguments"
+            assert "command" in cmd_payload["error"]["message"]
+
+    asyncio.run(exercise())
+
+
+def test_stdio_protocol_survives_argument_guard_failure(tmp_path: Path) -> None:
+    err_log = tmp_path / "mcp_guard_fallback.stderr.log"
+    bootstrap = (
+        "from adapters.mcp import server as srv\n"
+        "def _broken_guard(_server):\n"
+        "    real_manager = _server._tool_manager\n"
+        "    class _BrokenManager:\n"
+        "        def get_tool(self, name):\n"
+        "            raise RuntimeError(f'SDK internals changed for {name}')\n"
+        "    _server._tool_manager = _BrokenManager()\n"
+        "    try:\n"
+        "        return _orig_guard(_server)\n"
+        "    finally:\n"
+        "        _server._tool_manager = real_manager\n"
+        "_orig_guard = srv._install_argument_guard\n"
+        "srv._install_argument_guard = _broken_guard\n"
+        "srv.main()\n"
+    )
+
+    async def exercise() -> None:
+        params = StdioServerParameters(
+            command=sys.executable,
+            args=["-c", bootstrap],
+        )
+        with err_log.open("w+", encoding="utf-8") as err_handle:
+            async with (
+                stdio_client(params, errlog=err_handle) as (read_stream, write_stream),
+                ClientSession(read_stream, write_stream) as session,
+            ):
+                await session.initialize()
+                tools_result = await session.list_tools()
+                assert {t.name for t in tools_result.tools} == set(TOOL_ARGUMENT_FIELDS)
+                resources_result = await session.list_resources()
+                assert {str(r.uri) for r in resources_result.resources} == {
+                    CONTROLLED_DOCS_URI,
+                    NPI_RULES_URI,
+                    AVL_URI,
+                }
+                ok_result = await session.call_tool(
+                    "lookup_errata_by_code",
+                    {"code": "CPU-3.21", "target_component": "ESP32"},
+                )
+                assert not ok_result.is_error
+                ok_payload = json.loads(getattr(ok_result.content[0], "text", ""))
+                assert ok_payload["ok"] is True
+
+    asyncio.run(exercise())
+
+    stderr_text = err_log.read_text(encoding="utf-8")
+    assert "Warning: MCP argument guard unavailable" in stderr_text
 
 
 def test_allowlist_matches_each_tool_signature() -> None:

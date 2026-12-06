@@ -74,10 +74,10 @@
 
 ### v1.2 — 业务插件包扩展（研发 → NPI 试产深化，已落地：Slice 21–23）
 - **硬件文本网表差异审查插件（AllSpice 范式）**：面向 KiCad 6/7 `.net` 或标准化导出 CSV 网表，纯 Python 确定性集合比对两版网表，高亮电源轨冲突、未连接引脚与封装不兼容。**已落地**：`plugins/netlist_diff/`、`scripts/netlist_diff.py`。
-- **NPI 跨品牌 Pin-to-Pin 替代料合规引擎**：在 Slice 15 脏 BOM 校验基础上扩展结构化元器件参数库，执行封装兼容、耐压/温标/额定电流下界与 RoHS/安规硬校验。**已落地**：`domain/pin_to_pin.py`、版本化 `seeds/pin_to_pin.json`，并接入 executor/evals。
+- **NPI 跨品牌 Pin-to-Pin 替代料合规引擎**：在 Slice 15 脏 BOM 校验基础上扩展结构化元器件参数库，执行封装兼容、耐压/温标/额定电流下界与 RoHS/安规硬校验；并在 seed 中附带只读 `avl` 供应商/替代料状态快照（由 `services/rd_gate/seeds/pin_to_pin.py` 做引用一致性校验）。**已落地**：`domain/pin_to_pin.py`、版本化 `seeds/pin_to_pin.json`，并接入 executor/evals。
 
-### v1.3 — 标准 MCP Server 薄适配与多模型路由生态（已落地：Slice 24–25）
-- **MCP Resources（只读上下文注入）**：暴露受控文档有效版本目录、NPI 规则与 AVL 认可供应商列表只读快照。**已落地**：`adapters/mcp/resources.py`（`rdgate://controlled-docs`、`rdgate://npi-rules`、`rdgate://avl`）。
-- **MCP Tools（原子化受控操作）**：在独立 `adapters/mcp/` 薄层封装 `search_controlled_docs`、`lookup_errata_by_code`、`verify_dvt_and_bom` 与 Core 的 `harness check / scout / pack-review`，本地轻量运行、数据不出域，同时保证 Core 与 Platform 核心包始终保持零 MCP 耦合。**已落地**：`adapters/mcp/tools.py`、stdio server、原始参数白名单与路径/run-state 安全校验。
+### v1.3 — 标准 MCP Server 薄适配与多模型路由生态（已落地：Slice 24–25，Slice 27 收口）
+- **MCP Resources（只读上下文注入）**：暴露受控文档有效版本目录、NPI 规则与 AVL 认可供应商/替代料及参数只读快照。**已落地**：`adapters/mcp/resources.py`（`rdgate://controlled-docs`、`rdgate://npi-rules`、`rdgate://avl`）。
+- **MCP Tools（原子化受控操作）**：在独立 `adapters/mcp/` 薄层封装 `search_controlled_docs`、`lookup_errata_by_code`、`verify_dvt_and_bom` 与 Core 的 `harness check / scout / pack-review`，与 CLI 共用公开的 `spec_agent_harness.review.run_state.record_run`；锁定 `mcp>=2.3,<3`，本地 stdio 运行、数据不出域，具备 stdio 协议级未知字段拦截与降级测试，同时保证 Core 与 Platform 核心包始终保持零 MCP 耦合。**已落地**：`adapters/mcp/tools.py`、`adapters/mcp/server.py`。
 
 **尚未落地（明确后续）**：远程/SSE MCP transport、鉴权与多租户；真实供应商 AVL 在线抓取；KiCad 原理图/PCB 二进制解析；复杂封装兼容矩阵；MCP 依赖仍不进入 Core/Platform。

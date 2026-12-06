@@ -1,6 +1,82 @@
 {
-  "source": "Fictional NPI Pin-to-Pin reference dataset for spec-agent-harness tests and demos; no customer or confidential data",
+  "source": "Fictional NPI Pin-to-Pin & AVL reference dataset for spec-agent-harness tests and demos; no customer or confidential data",
   "rev": "2026.1",
+  "avl": {
+    "rev": "2026.2",
+    "source": "Fictional NPI Approved Vendor List (AVL) and alternate qualification snapshot for spec-agent-harness tests and demos; no customer or confidential data",
+    "vendors": [
+      {
+        "vendor_id": "AVL-ACME-SEMI",
+        "manufacturer": "Acme Semi",
+        "status": "approved",
+        "qualification_scope": "Baseline SMPS power-stage and safety-critical components (fictional demo)"
+      },
+      {
+        "vendor_id": "AVL-BETA-MICRO",
+        "manufacturer": "Beta Micro",
+        "status": "conditional",
+        "qualification_scope": "Second-source alternates subject to part-level Pin-to-Pin, RoHS, and safety qualification"
+      }
+    ],
+    "alternates": [
+      {
+        "primary_part_number": "ACME-BUCK-3A",
+        "alternate_part_number": "BETA-BUCK-3A",
+        "manufacturer": "Beta Micro",
+        "status": "disqualified",
+        "notes": "Package mismatch (DFN-6 vs SOT-23-6); not Pin-to-Pin compatible"
+      },
+      {
+        "primary_part_number": "ACME-CAP-ROHS",
+        "alternate_part_number": "BETA-CAP-LEADED",
+        "manufacturer": "Beta Micro",
+        "status": "disqualified",
+        "notes": "Non-RoHS part; blocked for RoHS-compliant assemblies"
+      },
+      {
+        "primary_part_number": "ACME-FUSE-SAFE",
+        "alternate_part_number": "BETA-FUSE-NOSAFE",
+        "manufacturer": "Beta Micro",
+        "status": "disqualified",
+        "notes": "Missing safety qualification for safety-critical fuse positions"
+      },
+      {
+        "primary_part_number": "ACME-FUSE-SAFE",
+        "alternate_part_number": "BETA-FUSE-SAFE",
+        "manufacturer": "Beta Micro",
+        "status": "approved",
+        "notes": "Safety-qualified 250V/5A 1206 fuse alternate"
+      },
+      {
+        "primary_part_number": "ACME-IC-WIDE",
+        "alternate_part_number": "BETA-IC-NARROW",
+        "manufacturer": "Beta Micro",
+        "status": "restricted",
+        "notes": "Max ambient 105C only; restricted from 125C SMPS designs"
+      },
+      {
+        "primary_part_number": "ACME-LDO-2A",
+        "alternate_part_number": "BETA-LDO-1A",
+        "manufacturer": "Beta Micro",
+        "status": "restricted",
+        "notes": "Rated 1.0A max; restricted to <=0.8A derated rails, blocked as 2A drop-in"
+      },
+      {
+        "primary_part_number": "ACME-MOS-60V",
+        "alternate_part_number": "BETA-MOS-30V",
+        "manufacturer": "Beta Micro",
+        "status": "disqualified",
+        "notes": "30V Vds below 60V primary/switching requirement"
+      },
+      {
+        "primary_part_number": "ACME-REG-5V",
+        "alternate_part_number": "BETA-REG-5V",
+        "manufacturer": "Beta Micro",
+        "status": "approved",
+        "notes": "Drop-in SOT-23-5 alternate meeting >=18V and >=1.5A ratings"
+      }
+    ]
+  },
   "parts": {
     "ACME-REG-5V": {
       "part_number": "ACME-REG-5V",

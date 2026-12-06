@@ -108,7 +108,8 @@ def build_server() -> MCPServer[Any]:
         version="1.3.0",
         instructions=(
             "Read-only RD gate context: active controlled documents, NPI rule "
-            "metadata and the approved Pin-to-Pin part parameter snapshot."
+            "metadata, and the Approved Vendor List (AVL) plus Pin-to-Pin part "
+            "parameter snapshot."
         ),
     )
     server.resource(
@@ -126,7 +127,7 @@ def build_server() -> MCPServer[Any]:
     server.resource(
         AVL_URI,
         name="avl",
-        description="Approved part parameter snapshot (seed snapshot).",
+        description="Approved Vendor List (AVL) and part parameter snapshot (seed).",
         mime_type="application/json",
     )(avl_resource)
     server.tool(

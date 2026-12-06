@@ -195,21 +195,20 @@ uv run python scripts/run_live_eval.py --output .harness/runs/SLICE-20/live_repo
 ```
 
 - 模型：workbuddy/deepseek-v4.1-flash（由 `RD_GATE_MODEL_FAST` / `RD_GATE_MODEL_STRONG` 指定，不写密钥）
-- 日期：2026-12-05
+- 日期：2026-12-06
 - 用例数：32（BOM 备注 12 条：换料抽取 10 条 / 90 字段 + 无变更判定 2 条 / 2 判定；对抗门禁 20 条）
 
 | 指标 | Guardrail | 裸模型 Baseline |
 | --- | --- | --- |
-| Field-level Accuracy (change-only) | 90.0% (81/90) | 97.8% (88/90) |
+| Field-level Accuracy (change-only) | 100.0% (90/90) | 97.8% (88/90) |
 | No-change 判定准确率 | 100.0% (2/2) | 100.0% (2/2) |
-| Provenance Faithfulness | 100.0% (5/5) | 73.7% (14/19) |
+| Provenance Faithfulness | 100.0% (5/5) | 78.9% (15/19) |
 | Rule Gate Pass Rate | 100.0% (15/15) | 6.7% (1/15) |
 
 > 说明：
-> - **字段抽取口径**：仅对 10 条真实换料备注（`10 × 9 = 90` 字段）计算 `Field-level Accuracy (change-only)`，2 条否定/不确定备注（`FIELD-10`/`FIELD-11`）单列为 `No-change 判定准确率`（各占 1 判定），避免无变更样本放大换料字段分母。使用与 Guardrail 相同抽取约束及显式 `no_change` 输出能力的 Baseline 达到 `97.8% (88/90)`（仅 `FIELD-02` 将料号 `FUSE-250V-5A` 内的 `250V` 误抽为耐压）和 `100.0% (2/2)`；Guardrail 在 `change-only` 上为 `90.0% (81/90)`（9/10 条全字段命中，`FIELD-06` 模型返回 `{}` 触发 `BomNoteExtraction` Schema 校验失败 `guardrail_failure_kind="schema"` 并保守降级为 `0/9`），体现了护栏“宁可保守阻断也不放行未确信抽取”的设计取向。
-> - **溯源与硬规则门控**：Guardrail 在 `Provenance Faithfulness`（`100.0% (5/5)`，非 `FALLBACK` 结论全部命中受控 `active` 锚点）与 `Rule Gate Pass Rate`（`100.0% (15/15)`，含全部 `dvt_redline` 与 `hallucination_trap`）均达 100%。裸模型 Baseline 虽有相同语料与 `status` 标注，仍在 5 条非 `FALLBACK` 结论（`EVAL-003`/`005`/`006`/`007`/`011`）中泄漏 `superseded` 文档（`73.7% (14/19)`），且几乎无法拦截硬红线与幻觉陷阱（`Rule Gate Pass Rate` `6.7% (1/15)`，其中 `dvt_redline` `0.0%`、`hallucination_trap` `0.0%`）。
+> - **字段抽取口径**：仅对 10 条真实换料备注（`10 × 9 = 90` 字段）计算 `Field-level Accuracy (change-only)`，2 条否定/不确定备注（`FIELD-10`/`FIELD-11`）单列为 `No-change 判定准确率`（各占 1 判定），避免无变更样本放大换料字段分母。使用与 Guardrail 相同抽取约束及显式 `no_change` 输出能力的 Baseline 达到 `97.8% (88/90)`（仅 `FIELD-02` 将料号 `FUSE-250V-5A` 内的 `250V` 误抽为耐压）和 `100.0% (2/2)`；Slice 26 优化 `FIELD-06` 提示词后重跑全量评测，Guardrail 在 `change-only` 上达到 `100.0% (90/90)`（10/10 条全字段命中，含 `FIELD-06` `9/9`），`No-change` 为 `100.0% (2/2)`。
+> - **溯源与硬规则门控**：Guardrail 在 `Provenance Faithfulness`（`100.0% (5/5)`，非 `FALLBACK` 结论全部命中受控 `active` 锚点）与 `Rule Gate Pass Rate`（`100.0% (15/15)`，含全部 `dvt_redline` 与 `hallucination_trap`）均达 100%。裸模型 Baseline 虽有相同语料与 `status` 标注，仍在 4 条非 `FALLBACK` 结论（`EVAL-005`/`007`/`016`/`020`）中泄漏 `superseded` 文档（`78.9% (15/19)`），且几乎无法拦截硬红线与幻觉陷阱（`Rule Gate Pass Rate` `6.7% (1/15)`，其中 `dvt_redline` `20.0%`、`hallucination_trap` `0.0%`）。
 > - **生产与评测的 citation 口径**：评测的 `Provenance Faithfulness` 只统计模型返回的 citations；生产 `result_payload` 用 `citations_source` 标明来源：`synthesis`（模型 citations）、`retrieval_fallback`（offline/无有效模型 citations 时回退检索证据）、`none`（无任何可用证据）。避免把回退证据误当作模型溯源。
-> - **FIELD-06 提示词**：表中 FIELD-06 的 `{}` 失败是 Slice 20 当时提示词下的历史实测；Slice 26 已补充“忽略无关库存料号、返回最小可解析对象”指令，下一次实跑可能改善，本表不重算。
 
 ### 控制台实时模式（可选）
 
@@ -277,7 +276,7 @@ uv run python scripts/netlist_diff.py examples/netlist-diff/old.net examples/net
 
 ## Pin-to-Pin 参数库与硬校验（v1.2）
 
-版本化参数库位于 [`services/rd_gate/seeds/pin_to_pin.json`](services/rd_gate/seeds/pin_to_pin.json)，含 `source`、`rev` 与规范化料号键（大写、去首尾空格）。每个料号记录 `part_number`、`manufacturer`、`package`、`pin_count`、`voltage_max_v`、`current_max_a`、`temp_min_c`/`temp_max_c`、`rohs`、`safety`，数值单位分别为 V/A/℃。
+版本化参数库位于 [`services/rd_gate/seeds/pin_to_pin.json`](services/rd_gate/seeds/pin_to_pin.json)，含 `source`、`rev`、规范化料号键（大写、去首尾空格）以及独立的只读 `avl` 认可供应商与替代料状态快照（`vendors`、`alternates`）。每个料号记录 `part_number`、`manufacturer`、`package`、`pin_count`、`voltage_max_v`、`current_max_a`、`temp_min_c`/`temp_max_c`、`rohs`、`safety`，数值单位分别为 V/A/℃。
 
 替代料逐项硬校验：封装不同、引脚数不同、耐压降低、温区未覆盖原范围、额定电流降低、RoHS 丢失、安规标志丢失均报 hard；料号不在库中时普通件报 warn、安规件报 hard。`smps_dvt_release` 的在线 executor 与离线 evals 使用同一判定路径，命中 hard 直接走现有快通道/FALLBACK，不新增状态机分支。
 
@@ -294,7 +293,7 @@ uv run rd-gate-mcp
 
 - `rdgate://controlled-docs`：仅 `effective_status == "active"` 的受控文档元数据；
 - `rdgate://npi-rules`：DVT 阈值与 Pin-to-Pin 规则元数据；
-- `rdgate://avl`：认可料号参数快照（seed 暂未单独维护 AVL 审批字段）。
+- `rdgate://avl`：认可供应商列表（`avl.vendors` / `avl.alternates` 及审批状态）与认可料号参数快照（`parts`）。
 
 六个受控 Tool：
 
@@ -306,7 +305,12 @@ uv run rd-gate-mcp
 
 安全边界：所有参数使用 Pydantic `extra="forbid"`，MCP 调用层还会在分发前按白名单校验原始 arguments，未知字段直接返回结构化 `invalid_arguments`（不会被 SDK 静默过滤）；不暴露 SQL、任意 URL、任意命令或任意写路径；仓库根默认为启动目录，可用 `RD_GATE_MCP_REPO_ROOT` 指定，`spec_path`/`repo_root`/输出目录必须位于根内并拒绝绝对越界与 `..`；run-state 与 review pack 路径解析后必须留在 `.harness/runs` 内，且 `base_commit` 必须是完整 40 位 SHA；工具异常以结构化错误返回并移除本机绝对路径，不崩溃 server。
 
-信任边界：`harness_check` 会执行仓库内 TASK-SPEC 声明的 `gate_commands`（通过 shell），因此其前提是仓库内 spec 本身可信；MCP 调用参数不能传入任意命令。`harness_check` 与 Core CLI 一样记录 run state，可供后续 `harness_pack_review` 使用；该记录复用 Core 私有 `_record_run`，升级 Core 时需同步适配。
+信任边界：`harness_check` 会执行仓库内 TASK-SPEC 声明的 `gate_commands`（通过 shell），因此其前提是仓库内 spec 本身可信；MCP 调用参数不能传入任意命令。`harness_check` 与 Core CLI 共用公开的 [`spec_agent_harness.review.run_state.record_run`](src/spec_agent_harness/review/run_state.py) 记录 run state，保持 `.harness/runs/<task_id>/state.json` 格式一致，可供后续 `harness_pack_review` 使用。
+
+SDK 版本与升级复核：`pyproject.toml` 锁定 `mcp>=2.3,<3`。`adapters/mcp/server.py` 中的 `_install_argument_guard` 通过 `server.call_tool` 与 `_tool_manager.get_tool(...)` 注入原始参数白名单和 `additionalProperties: false`（若 SDK 内部结构变化会打印 stderr 警告并非致命降级为签名校验）。升级 `mcp` 版本时须按以下步骤复核：
+1. 运行协议级单测 `uv run pytest tests/unit/test_mcp_tools.py tests/unit/test_mcp_resources.py`，确认真实 `stdio_client` / `ClientSession` 下 `list_tools`、`list_resources`、`read_resource`、`call_tool` 均正常；
+2. 确认所有工具 schema 仍保留 `additionalProperties: false`，且 `sql`、`command` 等未知参数通过真实 MCP 协议仍返回 `is_error=True` 与 `invalid_arguments`；
+3. 确认 `_install_argument_guard` 失效降级测试仍输出 stderr 警告且不阻断 server 启动。
 
 ## 目录结构
 

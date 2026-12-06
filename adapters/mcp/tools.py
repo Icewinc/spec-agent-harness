@@ -45,7 +45,6 @@ from services.rd_gate.seeds import load_seed_payload
 from services.rd_gate.seeds.dvt import load_dvt_limits
 from services.rd_gate.seeds.pin_to_pin import load_pin_to_pin_library
 from services.rd_gate.tools.readonly import ReadOnlyTools
-from spec_agent_harness.cli.main import _record_run
 from spec_agent_harness.domain.spec import (
     SpecParseError,
     TaskSpec,
@@ -67,6 +66,7 @@ from spec_agent_harness.review.escalation import (
     run_dir_for,
     sanitize_text,
 )
+from spec_agent_harness.review.run_state import record_run
 from spec_agent_harness.review.sandwich_pack import (
     ReviewPackError,
     is_green_state,
@@ -552,11 +552,9 @@ def harness_check(spec_path: str, repo_root: str) -> dict[str, Any]:
                 gates=gates,
             )
 
-        # Same run-state path as the Core ``harness check`` CLI, so a later
-        # ``harness_pack_review`` call can consume the recorded attempt.
-        # ``_record_run`` is a Core private helper; if its signature changes,
-        # this adapter must be updated in lockstep.
-        _record_run(root, raw, spec, report)
+        # Same run-state helper and layout as the Core ``harness check`` CLI,
+        # so a later ``harness_pack_review`` call can consume the recorded attempt.
+        record_run(root, raw, spec, report)
         return {
             "task_id": report.task_id,
             "passed": report.passed,

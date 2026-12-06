@@ -26,6 +26,10 @@ from services.rd_gate.domain.pin_to_pin import (
     ComponentSpec,
     evaluate_pin_to_pin,
 )
+from services.rd_gate.seeds.pin_to_pin import (
+    load_pin_to_pin_seed,
+    parse_pin_to_pin_seed,
+)
 
 _ABSOLUTE_LOCAL_PATH_RE = re.compile(r"(?:^|[\"'])/(?:Users|home|private|tmp|var|opt)/")
 
@@ -85,13 +89,49 @@ def test_npi_rules_cover_dvt_and_pin_to_pin_and_sort_by_rule_id() -> None:
     assert pin_rule["thresholds"] == {}
 
 
-def test_avl_exposes_sorted_approved_part_parameters() -> None:
+def test_avl_exposes_sorted_avl_and_approved_part_parameters() -> None:
     payload = avl_resource()
     parts: list[dict[str, Any]] = payload["parts"]
+    avl: dict[str, Any] = payload["avl"]
+    vendors: list[dict[str, Any]] = avl["vendors"]
+    alternates: list[dict[str, Any]] = avl["alternates"]
 
     assert payload["uri"] == AVL_URI
-    assert payload["kind"] == "approved_part_parameters"
+    assert payload["kind"] == "avl_and_part_parameters"
     assert payload["rev"] == "2026.1"
+    assert avl["rev"] == "2026.2"
+    assert avl["source"]
+
+    vendor_ids = [vendor["vendor_id"] for vendor in vendors]
+    assert vendor_ids == sorted(vendor_ids)
+    assert all(
+        set(vendor) == {"vendor_id", "manufacturer", "status", "qualification_scope"}
+        for vendor in vendors
+    )
+    assert {vendor["status"] for vendor in vendors} >= {"approved", "conditional"}
+
+    alt_keys = [
+        (item["primary_part_number"], item["alternate_part_number"])
+        for item in alternates
+    ]
+    assert alt_keys == sorted(alt_keys)
+    assert all(
+        set(item)
+        == {
+            "primary_part_number",
+            "alternate_part_number",
+            "manufacturer",
+            "status",
+            "notes",
+        }
+        for item in alternates
+    )
+    assert {item["status"] for item in alternates} >= {
+        "approved",
+        "restricted",
+        "disqualified",
+    }
+
     assert len(parts) >= 14
     part_numbers = [part["part_number"] for part in parts]
     assert part_numbers == sorted(part_numbers)
@@ -101,6 +141,23 @@ def test_avl_exposes_sorted_approved_part_parameters() -> None:
     )
     assert any(part["rohs"] is False for part in parts)
     assert any(part["safety"] is True for part in parts)
+
+
+def test_pin_to_pin_seed_validates_avl_references() -> None:
+    seed = load_pin_to_pin_seed()
+    assert seed.avl.rev == "2026.2"
+    assert len(seed.avl.vendors) >= 2
+    assert len(seed.avl.alternates) >= 4
+
+    raw = seed.model_dump()
+    raw["avl"]["alternates"][0]["alternate_part_number"] = "UNKNOWN-PART"
+    with pytest.raises(ValueError, match="unknown alternate part"):
+        parse_pin_to_pin_seed(json.dumps(raw))
+
+    raw_dup_vendor = seed.model_dump()
+    raw_dup_vendor["avl"]["vendors"].append(raw_dup_vendor["avl"]["vendors"][0])
+    with pytest.raises(ValueError, match="duplicate vendor_id"):
+        parse_pin_to_pin_seed(json.dumps(raw_dup_vendor))
 
 
 def test_each_resource_is_deterministic() -> None:
